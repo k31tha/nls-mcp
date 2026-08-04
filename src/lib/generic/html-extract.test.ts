@@ -262,6 +262,62 @@ describe("extractWikipediaSection — division-style tables (position number in 
   });
 });
 
+describe("extractWikipediaSection — non-club tables in scope (season infobox, Col-begin layout)", () => {
+  it("skips the season infobox's prev/next-season nav row and returns the real club", () => {
+    // Mirrors the {{Infobox football league season}} output: a table.infobox
+    // whose last row is a prev/next-season nav (link-bearing cells, no
+    // wikitable class), rendered before the real standings table.
+    const html = `
+      <html><body>
+        <h2 id="Premier_Division">Premier Division</h2>
+        <table class="infobox"><tbody>
+          <tr><th>Season</th><td>2026–27</td></tr>
+          <tr><td colspan="2">← <a href="/wiki/2025–26_League#Premier_Division">2025–26</a> <a href="/wiki/2027–28_League#Premier_Division">2027–28</a> →</td></tr>
+        </tbody></table>
+        <table class="wikitable"><tbody>
+          <tr><th>Pos</th><th>Team</th></tr>
+          <tr><td>1</td><td><a href="/wiki/Bradford_Town_F.C.">Bradford Town</a></td></tr>
+        </tbody></table>
+      </body></html>
+    `;
+    const { clubs } = extractWikipediaSection(html, "Premier_Division");
+
+    expect(clubs).toHaveLength(1);
+    expect(clubs[0].name).toBe("Bradford Town");
+  });
+
+  it("skips a Col-begin layout table containing a locmap style block and pin-label divs", () => {
+    // Mirrors the "Stadia and locations" Col-begin/location-map output: a
+    // role="presentation" table whose cell holds an inline <style> block plus
+    // absolutely-positioned pin-label divs — no wikitable class either.
+    const html = `
+      <html><body>
+        <h2 id="Premier_Division">Premier Division</h2>
+        <table class="wikitable"><tbody>
+          <tr><th>Pos</th><th>Team</th></tr>
+          <tr><td>1</td><td><a href="/wiki/Burscough_F.C.">Burscough</a></td></tr>
+        </tbody></table>
+        <table class=" col-begin " role="presentation"><tbody>
+          <tr><td>
+            <div class="locmap">
+              <style>.mw-parser-output .locmap .od{position:absolute}.mw-parser-output .locmap .id{position:absolute;line-height:0}</style>
+              <div class="od"><div class="pv"><a href="/wiki/Burscough_F.C.">Burscough</a></div></div>
+              <div class="od"><div class="pv"><a href="/wiki/AFC_Fylde">AFC Fylde</a></div></div>
+              <div class="thumbcaption">Locations of the 2026–27 League Premier Division teams</div>
+            </div>
+          </td></tr>
+        </tbody></table>
+      </body></html>
+    `;
+    const { clubs } = extractWikipediaSection(html, "Premier_Division");
+
+    expect(clubs).toHaveLength(1);
+    expect(clubs[0].name).toBe("Burscough");
+    expect(clubs.every((c) => !c.name.includes("mw-parser-output"))).toBe(true);
+    expect(clubs.every((c) => !c.name.includes("position:absolute"))).toBe(true);
+  });
+});
+
 describe("extractWikipediaSection — CSS selector mode", () => {
   const selectorHtml = `
     <html><body>
