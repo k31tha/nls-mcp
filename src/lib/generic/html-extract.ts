@@ -105,22 +105,32 @@ export function extractWikipediaSection(html: string, sectionId: string): Wikipe
       const text = $(el).text().trim();
       if (text) paragraphs.push(text);
     }
-    // Extract clubs from the first column of tables (club name links)
-    node.find("table tr").each((_, row) => {
-      const cells: string[] = [];
-      $(row).find("th, td").each((_, cell) => {
-        const text = $(cell).text().trim();
-        if (text) cells.push(text);
+    // Extract clubs from the first column of tables (club name links).
+    // Skip non-data tables that ride along in the section scope: the season
+    // infobox (prev/next-season nav row, class="infobox") and Col-begin-style
+    // layout tables (team-changes columns, location maps — role="presentation").
+    // Neither carries the club data itself; the real standings table does not
+    // match either marker.
+    const $tables = node.is("table") ? node : node.find("table");
+    $tables.each((_, tableEl) => {
+      const $table = $(tableEl);
+      if ($table.hasClass("infobox") || $table.attr("role") === "presentation") return;
+      $table.find("tr").each((_, row) => {
+        const cells: string[] = [];
+        $(row).find("th, td").each((_, cell) => {
+          const text = $(cell).text().trim();
+          if (text) cells.push(text);
+        });
+        if (cells.length) tableRows.push(cells);
+        // Use the first <td> that contains a link — the club cell regardless of
+        // whether the table has a leading position-number column.
+        const clubCell = $(row).find("td, th").filter((_, cell) => $(cell).find("a").length > 0).first();
+        if (!clubCell.length) return;
+        const anchor = clubCell.find("a").first();
+        const name = clubCell.text().trim();
+        const href = anchor.attr("href") ?? "";
+        if (name) clubs.push({ name, url: resolveWikiHref(href) });
       });
-      if (cells.length) tableRows.push(cells);
-      // Use the first <td> that contains a link — the club cell regardless of
-      // whether the table has a leading position-number column.
-      const clubCell = $(row).find("td, th").filter((_, cell) => $(cell).find("a").length > 0).first();
-      if (!clubCell.length) return;
-      const anchor = clubCell.find("a").first();
-      const name = clubCell.text().trim();
-      const href = anchor.attr("href") ?? "";
-      if (name) clubs.push({ name, url: resolveWikiHref(href) });
     });
   }
 
