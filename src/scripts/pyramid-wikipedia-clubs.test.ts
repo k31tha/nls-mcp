@@ -234,4 +234,19 @@ describe("matchNlsClub — punctuation-folded matching", () => {
     );
     expect(result?.guid).toBe("exact");
   });
+
+  it("folds straight and curly apostrophes consistently in the folded-name fallback", () => {
+    const club = nlsClub({
+      guid: "bishops-curly",
+      name: "Bishop’s Stortford",
+      wikiUrl: null,
+    });
+    const result = match(
+      "https://en.wikipedia.org/wiki/Bishop's_Stortford_F.C.",
+      "Bishop's Stortford",
+      "National League",
+      [club],
+    );
+    expect(result?.guid).toBe("bishops-curly");
+  });
 });
