@@ -99,39 +99,61 @@ export function extractWikipediaSection(html: string, sectionId: string): Wikipe
   const paragraphs: string[] = [];
   const tableRows: string[][] = [];
 
+  // Extract clubs from the first linked column of a table's rows — the club
+  // cell regardless of whether the table has a leading position-number
+  // column.
+  const extractRows = ($table: ReturnType<typeof $>) => {
+    $table.find("tr").each((_, row) => {
+      const cells: string[] = [];
+      $(row).find("th, td").each((_, cell) => {
+        const text = $(cell).text().trim();
+        if (text) cells.push(text);
+      });
+      if (cells.length) tableRows.push(cells);
+      const clubCell = $(row).find("td, th").filter((_, cell) => $(cell).find("a").length > 0).first();
+      if (!clubCell.length) return;
+      const anchor = clubCell.find("a").first();
+      const name = clubCell.text().trim();
+      const href = anchor.attr("href") ?? "";
+      if (name) clubs.push({ name, url: resolveWikiHref(href) });
+    });
+  };
+
+  // The {{Sports table}} module marks the real standings table with
+  // <span class="anchor" id="sports-table-{sectionId}"> immediately before
+  // it. When present, that's the single source of truth for club rows —
+  // other wikitable-classed tables can legitimately sit in the same section
+  // scope (e.g. a {{sports results}} head-to-head grid, which lists every
+  // club twice, as both a row and column header, and would otherwise be
+  // double-counted as club rows). Fall back to scanning every in-scope table
+  // for articles that don't use this module.
+  const anchoredTable = $(`[id="sports-table-${normalizedId}"]`).parent().nextAll("table").first();
+
   for (const node of nodes) {
     const pEls = node.is("p") ? [node.get(0)!, ...node.find("p").toArray()] : node.find("p").toArray();
     for (const el of pEls) {
       const text = $(el).text().trim();
       if (text) paragraphs.push(text);
     }
-    // Extract clubs from the first column of tables (club name links).
-    // Skip non-data tables that ride along in the section scope: the season
-    // infobox (prev/next-season nav row, class="infobox") and Col-begin-style
-    // layout tables (team-changes columns, location maps — role="presentation").
-    // Neither carries the club data itself; the real standings table does not
-    // match either marker.
-    const $tables = node.is("table") ? node : node.find("table");
-    $tables.each((_, tableEl) => {
-      const $table = $(tableEl);
-      if ($table.hasClass("infobox") || $table.attr("role") === "presentation") return;
-      $table.find("tr").each((_, row) => {
-        const cells: string[] = [];
-        $(row).find("th, td").each((_, cell) => {
-          const text = $(cell).text().trim();
-          if (text) cells.push(text);
-        });
-        if (cells.length) tableRows.push(cells);
-        // Use the first <td> that contains a link — the club cell regardless of
-        // whether the table has a leading position-number column.
-        const clubCell = $(row).find("td, th").filter((_, cell) => $(cell).find("a").length > 0).first();
-        if (!clubCell.length) return;
-        const anchor = clubCell.find("a").first();
-        const name = clubCell.text().trim();
-        const href = anchor.attr("href") ?? "";
-        if (name) clubs.push({ name, url: resolveWikiHref(href) });
+  }
+
+  if (anchoredTable.length) {
+    extractRows(anchoredTable);
+  } else {
+    for (const node of nodes) {
+      // Skip non-data tables that ride along in the section scope: the season
+      // infobox (prev/next-season nav row, class="infobox"), Col-begin-style
+      // layout tables (team-changes columns, location maps — role="presentation"),
+      // and {{sports results}} head-to-head grids (every club as both a row and
+      // column header — class="plainrowheaders", never present on the real
+      // standings table). None of these carry genuine club-standings rows.
+      const $tables = node.is("table") ? node : node.find("table");
+      $tables.each((_, tableEl) => {
+        const $table = $(tableEl);
+        if ($table.hasClass("infobox") || $table.attr("role") === "presentation" || $table.hasClass("plainrowheaders")) return;
+        extractRows($table);
       });
-    });
+    }
   }
 
   return { clubs, paragraphs, tableRows };

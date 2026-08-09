@@ -316,6 +316,59 @@ describe("extractWikipediaSection — non-club tables in scope (season infobox, 
     expect(clubs.every((c) => !c.name.includes("mw-parser-output"))).toBe(true);
     expect(clubs.every((c) => !c.name.includes("position:absolute"))).toBe(true);
   });
+
+  it("prefers the {{Sports table}}-anchored table over a head-to-head results grid in the same section", () => {
+    // Mirrors the Southern Counties East / South West Peninsula pattern: a
+    // Results table subsection renders every club as both a row header and a
+    // column header (class="wikitable plainrowheaders"), which would double
+    // (or more) count clubs already listed in the real standings table. The
+    // real table is marked with a <span class="anchor" id="sports-table-{id}">
+    // immediately before it.
+    const html = `
+      <html><body>
+        <h2 id="Premier_Division">Premier Division</h2>
+        <p><span class="anchor" id="sports-table-Premier_Division"></span></p>
+        <table class="wikitable"><tbody>
+          <tr><th>Pos</th><th>Team</th></tr>
+          <tr><td>1</td><td><a href="/wiki/Bearsted_F.C.">Bearsted</a></td></tr>
+          <tr><td>2</td><td><a href="/wiki/Fisher_F.C.">Fisher</a></td></tr>
+        </tbody></table>
+        <h3 id="Results_Table">Results Table</h3>
+        <table class="wikitable plainrowheaders"><tbody>
+          <tr><th></th><th><a href="/wiki/Bearsted_F.C.">BEA</a></th><th><a href="/wiki/Fisher_F.C.">FIS</a></th></tr>
+          <tr><th scope="row"><a href="/wiki/Bearsted_F.C.">Bearsted</a></th><td></td><td>2–1</td></tr>
+          <tr><th scope="row"><a href="/wiki/Fisher_F.C.">Fisher</a></th><td>0–0</td><td></td></tr>
+        </tbody></table>
+      </body></html>
+    `;
+    const { clubs } = extractWikipediaSection(html, "Premier_Division");
+
+    expect(clubs.map((c) => c.name)).toEqual(["Bearsted", "Fisher"]);
+  });
+
+  it("falls back to excluding plainrowheaders tables when no sports-table anchor is present", () => {
+    // Mirrors the South West Peninsula League article, whose real standings
+    // table has no {{Sports table}} anchor at all — the plainrowheaders
+    // results grid is the only other signal available to exclude it.
+    const html = `
+      <html><body>
+        <h2 id="Premier_Division_East">Premier Division East</h2>
+        <h3 id="League_table">League table</h3>
+        <table class="wikitable"><tbody>
+          <tr><th>Pos</th><th>Team</th></tr>
+          <tr><td>1</td><td><a href="/wiki/Ilminster_Town_F.C.">Ilminster Town</a></td></tr>
+        </tbody></table>
+        <h3 id="Results_table">Results table</h3>
+        <table class="wikitable plainrowheaders"><tbody>
+          <tr><th scope="row"><a href="/wiki/Ilminster_Town_F.C.">Ilminster Town</a></th><td></td></tr>
+        </tbody></table>
+      </body></html>
+    `;
+    const { clubs } = extractWikipediaSection(html, "Premier_Division_East");
+
+    expect(clubs).toHaveLength(1);
+    expect(clubs[0].name).toBe("Ilminster Town");
+  });
 });
 
 describe("extractWikipediaSection — CSS selector mode", () => {
