@@ -68,7 +68,7 @@ const PyramidLeagueSchema = z.object({
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-type NLSClub = {
+export type NLSClub = {
   guid: string;
   name: string;
   wikiUrl: string | null;
@@ -83,7 +83,13 @@ type NLSClub = {
 
 function normalizeUrl(url: string | null | undefined): string {
   if (!url) return "";
-  return url.trim().toLowerCase().replace(/^http:/, "https:").replace(/\/+$/, "").replace(/ /g, "_");
+  // NLS stores wiki links percent-encoded (e.g. "Dagenham_%26_Redbridge",
+  // "Bishop%27s_Stortford") while live-scraped Wikipedia HTML yields the
+  // literal decoded characters ("&", "'") — decode both to the same form
+  // before comparing so identical URLs aren't missed over encoding alone.
+  let decoded = url;
+  try { decoded = decodeURIComponent(url); } catch { /* malformed encoding — compare as-is */ }
+  return decoded.trim().toLowerCase().replace(/^http:/, "https:").replace(/\/+$/, "").replace(/ /g, "_");
 }
 
 function stripFCPatterns(url: string): string {
@@ -101,6 +107,20 @@ function stripNameFCSuffix(name: string): string {
     .replace(/\s+F\.C\.$/i, "")
     .replace(/\s+AFC$/i, "")
     .replace(/\s+FC$/i, "")
+    .trim();
+}
+
+// NLS's own naming convention diverges from Wikipedia's punctuation: "&" is
+// spelled out as "and" (confirmed: NLS "Dagenham and Redbridge FC" vs wiki
+// "Dagenham & Redbridge") and apostrophes are dropped entirely (confirmed:
+// NLS "Bishops Stortford" vs wiki "Bishop's Stortford"). Shared by both the
+// club-creation path (normalizeClubName) and the name-matching fallback so
+// the two conventions can't drift apart again.
+function foldSpecialChars(name: string): string {
+  return name
+    .replace(/['’‘]/g, "")
+    .replace(/\s*&\s*/g, " and ")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
@@ -227,7 +247,42 @@ export function selectWrongLeagueFixes(
 }
 
 function normalizeClubName(name: string): string {
-  return name.replace(/\s*&\s*/g, " and ").trim();
+  return foldSpecialChars(name);
+}
+
+function normalizeNameForMatch(name: string): string {
+  return foldSpecialChars(stripNameFCSuffix(name)).toLowerCase().trim();
+}
+
+export function buildNlsIndexes(clubs: NLSClub[]): {
+  allByUrl: Map<string, NLSClub[]>;
+  allByStrippedUrl: Map<string, NLSClub[]>;
+  allByStrippedName: Map<string, NLSClub[]>;
+} {
+  const allByUrl = new Map<string, NLSClub[]>();
+  const allByStrippedUrl = new Map<string, NLSClub[]>();
+  const allByStrippedName = new Map<string, NLSClub[]>();
+  for (const c of clubs) {
+    const norm = normalizeUrl(c.wikiUrl);
+    if (norm) {
+      const list = allByUrl.get(norm) ?? [];
+      list.push(c);
+      allByUrl.set(norm, list);
+    }
+    const strippedNorm = normalizeUrl(stripFCPatterns(c.wikiUrl ?? ""));
+    if (strippedNorm && strippedNorm !== norm) {
+      const list = allByStrippedUrl.get(strippedNorm) ?? [];
+      list.push(c);
+      allByStrippedUrl.set(strippedNorm, list);
+    }
+    const strippedName = normalizeNameForMatch(c.name);
+    if (strippedName) {
+      const list = allByStrippedName.get(strippedName) ?? [];
+      list.push(c);
+      allByStrippedName.set(strippedName, list);
+    }
+  }
+  return { allByUrl, allByStrippedUrl, allByStrippedName };
 }
 
 function pickBestCandidate(candidates: NLSClub[], leagueName: string): NLSClub {
@@ -238,7 +293,7 @@ function pickBestCandidate(candidates: NLSClub[], leagueName: string): NLSClub {
   );
 }
 
-function matchNlsClub(
+export function matchNlsClub(
   wikiUrl: string,
   wikiName: string,
   leagueName: string,
@@ -267,8 +322,10 @@ function matchNlsClub(
   );
   if (nameMatch) return nameMatch;
 
-  // 2.5 Stripped name match across all NLS clubs
-  const strippedWikiName = stripNameFCSuffix(wikiName).toLowerCase().trim();
+  // 2.5 Stripped + punctuation-folded name match across all NLS clubs — last
+  // resort, only reached once every exact URL/name comparison above has
+  // failed, so a real exact match elsewhere always wins over a folded one.
+  const strippedWikiName = normalizeNameForMatch(wikiName);
   const nameFCCandidates = allByStrippedName.get(strippedWikiName);
   if (nameFCCandidates?.length) return pickBestCandidate(nameFCCandidates, leagueName);
 
@@ -358,30 +415,7 @@ async function main() {
     };
   });
 
-  // Build lookup indexes
-  const allByUrl = new Map<string, NLSClub[]>();
-  const allByStrippedUrl = new Map<string, NLSClub[]>();
-  const allByStrippedName = new Map<string, NLSClub[]>();
-  for (const c of allNlsClubs) {
-    const norm = normalizeUrl(c.wikiUrl);
-    if (norm) {
-      const list = allByUrl.get(norm) ?? [];
-      list.push(c);
-      allByUrl.set(norm, list);
-    }
-    const strippedNorm = normalizeUrl(stripFCPatterns(c.wikiUrl ?? ""));
-    if (strippedNorm && strippedNorm !== norm) {
-      const list = allByStrippedUrl.get(strippedNorm) ?? [];
-      list.push(c);
-      allByStrippedUrl.set(strippedNorm, list);
-    }
-    const strippedName = stripNameFCSuffix(c.name).toLowerCase().trim();
-    if (strippedName) {
-      const list = allByStrippedName.get(strippedName) ?? [];
-      list.push(c);
-      allByStrippedName.set(strippedName, list);
-    }
-  }
+  const { allByUrl, allByStrippedUrl, allByStrippedName } = buildNlsIndexes(allNlsClubs);
 
   // pyramidName → pyramidId (from source pyramid fetch for the CSV lookup)
   const nameToId = new Map(pyramid.map((l) => [l.leagueName, l.pyramidId]));
