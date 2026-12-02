@@ -448,6 +448,8 @@ Output defaults to `wiki-pyramid-check.csv` (`--output <file>` to change). Write
 
 Vitest; test files sit next to their source (`foo.ts` → `foo.test.ts`). `pnpm test` runs everything; `pnpm vitest run <file>` runs one file.
 
+`tsc` also compiles the test files into `build/`. `vitest.config.ts` adds `build/**` to Vitest's default `exclude`, so only the `src/` tests run, even after `pnpm build`. Keep that entry if you change the config: without it every test runs twice, and the extra load pushes `src/server/http.test.ts` (which cold-loads Playwright and the MCP SDK) past Vitest's 5s timeout.
+
 | Test file | Covers |
 |-----------|--------|
 | `src/lib/generic/fetch-json.test.ts` | Headers, body encoding, `HttpError`, schema parsing |
@@ -471,5 +473,5 @@ Found while writing this document. Listed here rather than fixed.
 - **Unencoded GUIDs in `src/lib/nls`.** `setClubInactive` (`club-status.ts`), `updateClubPyramid` (`club-pyramid.ts`) and `cloneClub` (`club-clone.ts`) put the club GUID into `ClubFullDetailByGuid/{guid}` without `encodeURIComponent`. The `set_club_inactive` and `clone_club` tools pass their `guid` / `sourceClubGuid` input straight through to these functions. The direct tool URLs were fixed in #22.
 - **Unvalidated tool responses.** `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail` and `club_detail_by_guid` pass no Zod schema, despite the convention that every external response is validated.
 - **Package manager.** `dev:web` runs `npm run dev` and the Host spawns servers through `npx tsx`; the project otherwise uses pnpm.
-- **`pnpm test` fails on `main`.** `tsc` emits `*.test.js` into `build/` and Vitest doesn't exclude it, so after `pnpm build` every test runs twice. Under that load, `src/server/http.test.ts` (whose first import cold-loads Playwright and the MCP SDK) exceeds Vitest's 5s timeout. `pnpm vitest run src` passes.
+- **Test files in the build output.** `tsconfig.json` includes all of `src/`, so `build/` ships compiled `*.test.js` files. Vitest ignores them (see [Testing](#testing)), but they are dead weight in the build.
 - **Shared chat history.** The Web API keeps one `Agent`, so every browser session shares one conversation.
