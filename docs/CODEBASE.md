@@ -100,7 +100,7 @@ interface AgentResponse {
 
 - MCP tool schemas are mapped 1:1 to Anthropic tools (`name`, `description`, `input_schema` = the MCP `inputSchema`).
 - The user message is appended to `conversationHistory`, which persists across calls until `clearHistory()` — so the web chat is multi-turn.
-- Calls `messages.create` (model `claude-sonnet-4-20250514`, `max_tokens: 1024`) and loops while `stop_reason === "tool_use"`: each `tool_use` block is executed through `gateway.callTool`, errors are caught and returned to the model as `"Error: …"` text, and the `tool_result` blocks are sent back as a user turn.
+- Calls `messages.create` (model `claude-sonnet-5-5`, `max_tokens: 1024`) and loops while `stop_reason === "tool_use"`: each `tool_use` block is executed through `gateway.callTool`, errors are caught and returned to the model as `"Error: …"` text, and the `tool_result` blocks are sent back as a user turn.
 - The final text blocks are joined into `answer`.
 
 **Keyword fallback** (no key): substring matching that routes to `get_weather`, `calculate`, `add` and `multiply`. None of those tools exist on the NLS server (see [Known gaps](#known-gaps-and-inconsistencies)), so in practice the fallback only returns the "I have these tools: …" message.
@@ -454,7 +454,6 @@ Not covered: `agent.ts`, `gateway.ts`, the server entry points, the `/api/chat` 
 
 Found while writing this document. Listed here rather than fixed.
 
-- **Agent model ID.** `CLAUDE.md` says the agent uses `claude-sonnet-4-6`; the code uses `claude-sonnet-4-20250514`.
 - **Keyword fallback is stale.** It targets `get_weather`, `calculate`, `add` and `multiply`, which no server exposes.
 - **HTTP server has fewer tools.** `http.ts` registers only `registerNlsTools`, so the league scraper tools are missing over HTTP — and therefore from the web chat and `.mcp.json` clients. `src/server/CLAUDE.md` says both entry points register the same tool sets.
 - **Registration API wording.** `CLAUDE.md` describes `server.tool(name, schema, handler)`; the code uses `server.registerTool(name, { description, inputSchema }, handler)`.

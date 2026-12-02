@@ -30,7 +30,7 @@ The codebase has four distinct layers:
 
 **Host** (`src/host/app.ts`) — Lifecycle owner. Instantiates the Gateway and Agent, wires them together, and handles startup/shutdown.
 
-**Agent** (`src/agent/agent.ts`) — LLM interaction loop. Sends messages to Claude (`claude-sonnet-4-6`), receives tool-call responses, forwards them to the Gateway for execution, and feeds results back to the model. Falls back to keyword matching if `ANTHROPIC_API_KEY` is absent.
+**Agent** (`src/agent/agent.ts`) — LLM interaction loop. Sends messages to Claude (`claude-sonnet-5-5`), receives tool-call responses, forwards them to the Gateway for execution, and feeds results back to the model. Falls back to keyword matching if `ANTHROPIC_API_KEY` is absent.
 
 **Gateway** (`src/client/gateway.ts`) — MCP infrastructure. Wraps the official SDK `Client`. Two variants: `McpGateway` (single server) and `MultiServerGateway` (multiple servers, one `Client` per server as the protocol requires). Supports both stdio and HTTP transports.
 

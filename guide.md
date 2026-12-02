@@ -478,7 +478,7 @@ export class Agent {
   private gateway: MultiServerGateway;
   private tools: ToolInfo[] = [];
   private anthropic: Anthropic | null = null;
-  private model = "claude-sonnet-4-6";
+  private model = "claude-sonnet-5-5";
   private conversationHistory: MessageParam[] = [];
 
   constructor(gateway: MultiServerGateway) {
