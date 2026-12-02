@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 
 vi.mock("dotenv/config", () => ({}));
 
@@ -43,5 +44,39 @@ describe("createNlsServer", () => {
 
     expect(names).toEqual(expect.arrayContaining(["scrape_league_clubs", "get_national_league_clubs"]));
     expect(names).toEqual(expect.arrayContaining(["club_list", "search_pyramids"]));
+  });
+});
+
+describe("http server bootstrap", () => {
+  let savedHost: string | undefined;
+
+  afterEach(() => {
+    if (savedHost === undefined) delete process.env.MCP_HTTP_HOST;
+    else process.env.MCP_HTTP_HOST = savedHost;
+    vi.resetModules();
+    vi.clearAllMocks();
+  });
+
+  async function bootstrap(host?: string) {
+    savedHost = process.env.MCP_HTTP_HOST;
+    if (host === undefined) delete process.env.MCP_HTTP_HOST;
+    else process.env.MCP_HTTP_HOST = host;
+    vi.resetModules();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    await import("./http.js");
+  }
+
+  it("listens on 127.0.0.1 by default, matching the app's DNS rebinding protection", async () => {
+    await bootstrap();
+
+    expect(createMcpExpressApp).toHaveBeenCalledWith({ host: "127.0.0.1" });
+    expect(mockApp.listen).toHaveBeenCalledWith(3000, "127.0.0.1", expect.any(Function));
+  });
+
+  it("uses MCP_HTTP_HOST for both the app and the listener when set", async () => {
+    await bootstrap("0.0.0.0");
+
+    expect(createMcpExpressApp).toHaveBeenCalledWith({ host: "0.0.0.0" });
+    expect(mockApp.listen).toHaveBeenCalledWith(3000, "0.0.0.0", expect.any(Function));
   });
 });
