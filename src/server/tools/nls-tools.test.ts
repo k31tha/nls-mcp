@@ -425,3 +425,27 @@ describe("club_detail_by_guid", () => {
     expect(text).toContain("network timeout");
   });
 });
+
+describe("path segment encoding", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const raw = "fc halifax/town?x=1#top";
+  const encoded = "fc%20halifax%2Ftown%3Fx%3D1%23top";
+
+  it.each([
+    ["get_wiki_page", { name: raw }, `/WikiPageApi/WikiPages/${encoded}`],
+    ["club_detail", { urlFriendlyName: raw }, `/ClubApi/ClubFullDetail/${encoded}`],
+    ["club_detail_by_guid", { guid: raw }, `/ClubApi/ClubFullDetailByGuid/${encoded}`],
+  ])("%s URI-encodes its input as a single path segment", async (tool, args, expectedPath) => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = await buildClient();
+    await client.callTool({ name: tool, arguments: args });
+
+    const url = fetchMock.mock.calls[0][0] as string;
+    expect(url.endsWith(expectedPath)).toBe(true);
+  });
+});
