@@ -135,14 +135,14 @@ If two servers expose the same tool name, the server added last wins the route.
 <a id="mcp-servers"></a>
 ## MCP servers — `src/server/`
 
-Both entry points create an `McpServer({ name: "nls", version: "1.0.0" })`.
+Both entry points create an `McpServer({ name: "nls", version: "1.0.0" })` with `registerNlsTools` and `registerLeagueScraperTools`, so stdio and HTTP clients see the same 13 tools.
 
-| File | Transport | Tools registered |
-|------|-----------|------------------|
-| `nls.ts` | stdio | `registerNlsTools` **and** `registerLeagueScraperTools` |
-| `http.ts` | Streamable HTTP on `PORT` (default 3000) | `registerNlsTools` only |
+| File | Transport |
+|------|-----------|
+| `nls.ts` | stdio |
+| `http.ts` | Streamable HTTP on `PORT` (default 3000) |
 
-`http.ts` uses the SDK's `createMcpExpressApp()` and mounts `/mcp/nls`:
+In `http.ts` the server is built by the exported `createNlsServer()`, which `http.test.ts` uses to check the registered tools. `http.ts` uses the SDK's `createMcpExpressApp()` and mounts `/mcp/nls`:
 
 - `POST` — stateless: a fresh `McpServer` and `StreamableHTTPServerTransport({ sessionIdGenerator: undefined })` are created per request and closed when the response closes. Unhandled errors return JSON-RPC `-32603`.
 - `GET` / `DELETE` — `405` with JSON-RPC `-32000 "Method not allowed."`.
@@ -175,7 +175,7 @@ All handlers return `{ content: [{ type: "text", text }] }`; failures set `isErr
 
 ### `tools/league-scraper-tools.ts` — `registerLeagueScraperTools(server)`
 
-Both tools launch headless Chromium through Playwright, wait for `networkidle`, and always close the browser.
+Both tools launch headless Chromium through Playwright, wait for `networkidle`, and always close the browser. Chromium runs inside the MCP server process, so whichever machine runs `nls.ts` or `http.ts` needs `pnpm playwright install chromium`. Without it the tools are still listed, but every call returns `isError: true`.
 
 | Tool | Input | Returns |
 |------|-------|---------|
@@ -445,17 +445,18 @@ Vitest; test files sit next to their source (`foo.ts` → `foo.test.ts`). `pnpm 
 | `src/lib/generic/html-extract.test.ts` | Section scoping, sports-table anchor, table exclusions, link resolution, infobox extraction |
 | `src/lib/nls/wiki.test.ts`, `wikipedia.test.ts`, `club-pyramid.test.ts` | NLS wiki CRUD, Wikipedia fetchers, EditClub write-back |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids` |
+| `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client) |
 | `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable) |
 | `src/scripts/pyramid-wikipedia.test.ts`, `pyramid-wikipedia-clubs.test.ts` | Season-link resolution, section discovery, club matching, wrong-league selection |
 
-Not covered: `agent.ts`, `gateway.ts`, the server entry points, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, `club-clone.ts`, `club-status.ts`, the Playwright scrapers and most smaller scripts.
+Not covered: `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, `club-clone.ts`, `club-status.ts`, the Playwright scrapers and most smaller scripts.
 
 ## Known gaps and inconsistencies
 
 Found while writing this document. Listed here rather than fixed.
 
 - **Keyword fallback is stale.** It targets `get_weather`, `calculate`, `add` and `multiply`, which no server exposes.
-- **HTTP server has fewer tools.** `http.ts` registers only `registerNlsTools`, so the league scraper tools are missing over HTTP — and therefore from the web chat and `.mcp.json` clients. `src/server/CLAUDE.md` says both entry points register the same tool sets.
+- **Scraper reachable without auth.** `scrape_league_clubs` loads any URL in a headless browser. `http.ts` has no authentication, and `app.listen(PORT)` names no host, so other machines that can reach port 3000 can make the server load any page, including internal addresses.
 - **Registration API wording.** `CLAUDE.md` describes `server.tool(name, schema, handler)`; the code uses `server.registerTool(name, { description, inputSchema }, handler)`.
 - **Unencoded path segments.** `get_wiki_page`, `club_detail` and `club_detail_by_guid` insert their input into the URL without `encodeURIComponent`. `club_search` does encode.
 - **Unvalidated tool responses.** `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail` and `club_detail_by_guid` pass no Zod schema, despite the convention that every external response is validated.
