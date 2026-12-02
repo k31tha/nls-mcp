@@ -103,7 +103,15 @@ interface AgentResponse {
 - Calls `messages.create` (model `claude-sonnet-5-5`, `max_tokens: 1024`) and loops while `stop_reason === "tool_use"`: each `tool_use` block is executed through `gateway.callTool`, errors are caught and returned to the model as `"Error: …"` text, and the `tool_result` blocks are sent back as a user turn.
 - The final text blocks are joined into `answer`.
 
-**Keyword fallback** (no key): substring matching that routes to `get_weather`, `calculate`, `add` and `multiply`. None of those tools exist on the NLS server (see [Known gaps](#known-gaps-and-inconsistencies)), so in practice the fallback only returns the "I have these tools: …" message.
+**Keyword fallback** (no key): matches the lower-cased message against three rules and makes at most one tool call. The first rule that matches wins:
+
+| Message contains | Tool call |
+|------------------|-----------|
+| `search` and a `"double-quoted term"` | `club_search({ term })` |
+| `step <n>` | `search_pyramids({ pyramidStep: n })` |
+| the word `club`/`clubs` and `list` or `all` | `club_list({ filter })` — `"active"` when the whole word `active` appears (`inactive` does not count), else `"all"` |
+
+A rule fires only if the gateway's tool list contains that tool, so a missing tool falls through rather than throwing `Unknown tool`. If nothing matches, the answer is `I have these tools: <names>.` with no tool calls. On a match, `answer` is the raw tool result text and `thinking` is `Keyword match → <tool>(<args JSON>)`. The fallback doesn't use or add to `conversationHistory`.
 
 <a id="gateway"></a>
 ## Gateway — `src/client/gateway.ts`
@@ -446,16 +454,16 @@ Vitest; test files sit next to their source (`foo.ts` → `foo.test.ts`). `pnpm 
 | `src/lib/nls/wiki.test.ts`, `wikipedia.test.ts`, `club-pyramid.test.ts` | NLS wiki CRUD, Wikipedia fetchers, EditClub write-back |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids` |
 | `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client) |
+| `src/agent/agent.test.ts` | Keyword fallback: each routing rule, the "only call exposed tools" guard, and that the removed demo keywords no longer call a tool (fake gateway, `ANTHROPIC_API_KEY` unset) |
 | `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable) |
 | `src/scripts/pyramid-wikipedia.test.ts`, `pyramid-wikipedia-clubs.test.ts` | Season-link resolution, section discovery, club matching, wrong-league selection |
 
-Not covered: `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, `club-clone.ts`, `club-status.ts`, the Playwright scrapers and most smaller scripts.
+Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, `club-clone.ts`, `club-status.ts`, the Playwright scrapers and most smaller scripts.
 
 ## Known gaps and inconsistencies
 
 Found while writing this document. Listed here rather than fixed.
 
-- **Keyword fallback is stale.** It targets `get_weather`, `calculate`, `add` and `multiply`, which no server exposes.
 - **Scraper reachable without auth.** `scrape_league_clubs` loads any URL in a headless browser. `http.ts` has no authentication, and `app.listen(PORT)` names no host, so other machines that can reach port 3000 can make the server load any page, including internal addresses.
 - **Registration API wording.** `CLAUDE.md` describes `server.tool(name, schema, handler)`; the code uses `server.registerTool(name, { description, inputSchema }, handler)`.
 - **Unencoded path segments.** `get_wiki_page`, `club_detail` and `club_detail_by_guid` insert their input into the URL without `encodeURIComponent`. `club_search` does encode.
