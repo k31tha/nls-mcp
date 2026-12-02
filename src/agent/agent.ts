@@ -49,7 +49,7 @@ export class Agent {
   private gateway: MultiServerGateway;
   private tools: ToolInfo[] = [];
   private anthropic: Anthropic | null = null;
-  private model = "claude-sonnet-4-20250514";
+  private model = "claude-sonnet-5-5";
   private conversationHistory: MessageParam[] = [];
 
   constructor(gateway: MultiServerGateway) {
