@@ -170,63 +170,30 @@ export class Agent {
   private async processWithKeywords(
     userMessage: string,
   ): Promise<AgentResponse> {
-    const toolCalls: AgentResponse["toolCalls"] = [];
     const msg = userMessage.toLowerCase();
+    const has = (name: string) => this.tools.some((t) => t.name === name);
 
-    if (msg.includes("weather")) {
-      const location = extractQuoted(userMessage) ?? "London";
-      const result = await this.gateway.callTool("get_weather", {
-        location,
-      });
-      toolCalls.push({
-        tool: "get_weather",
-        args: { location },
-        result,
-      });
+    const call = async (tool: string, args: Record<string, unknown>): Promise<AgentResponse> => {
+      const result = await this.gateway.callTool(tool, args);
       return {
-        thinking: `Keyword match → get_weather("${location}")`,
-        toolCalls,
+        thinking: `Keyword match → ${tool}(${JSON.stringify(args)})`,
+        toolCalls: [{ tool, args, result }],
         answer: result,
       };
+    };
+
+    const term = extractQuoted(userMessage);
+    if (msg.includes("search") && term && has("club_search")) {
+      return call("club_search", { term });
     }
 
-    if (msg.includes("calculate") || msg.includes("eval")) {
-      const expression = extractQuoted(userMessage) ?? userMessage;
-      const result = await this.gateway.callTool("calculate", { expression });
-      toolCalls.push({ tool: "calculate", args: { expression }, result });
-      return {
-        thinking: `Keyword match → calculate("${expression}")`,
-        toolCalls,
-        answer: result,
-      };
+    const step = msg.match(/\bstep\s*(\d+)/)?.[1];
+    if (step && has("search_pyramids")) {
+      return call("search_pyramids", { pyramidStep: Number(step) });
     }
 
-    if (msg.includes("add") || msg.includes("+")) {
-      const nums = extractNumbers(userMessage);
-      if (nums.length >= 2) {
-        const [a, b] = nums;
-        const result = await this.gateway.callTool("add", { a, b });
-        toolCalls.push({ tool: "add", args: { a, b }, result });
-        return {
-          thinking: `Keyword match → add(${a}, ${b})`,
-          toolCalls,
-          answer: `${a} + ${b} = ${result}`,
-        };
-      }
-    }
-
-    if (msg.includes("multiply") || msg.includes("*")) {
-      const nums = extractNumbers(userMessage);
-      if (nums.length >= 2) {
-        const [a, b] = nums;
-        const result = await this.gateway.callTool("multiply", { a, b });
-        toolCalls.push({ tool: "multiply", args: { a, b }, result });
-        return {
-          thinking: `Keyword match → multiply(${a}, ${b})`,
-          toolCalls,
-          answer: `${a} * ${b} = ${result}`,
-        };
-      }
+    if (/\bclubs?\b/.test(msg) && /\b(list|all)\b/.test(msg) && has("club_list")) {
+      return call("club_list", { filter: /\bactive\b/.test(msg) ? "active" : "all" });
     }
 
     return {
@@ -239,8 +206,4 @@ export class Agent {
 
 function extractQuoted(text: string): string | undefined {
   return text.match(/"([^"]+)"/)?.[1];
-}
-
-function extractNumbers(text: string): number[] {
-  return (text.match(/-?\d+(\.\d+)?/g) ?? []).map(Number);
 }
