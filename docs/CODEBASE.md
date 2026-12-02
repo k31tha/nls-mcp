@@ -1,0 +1,464 @@
+# nls-mcp Codebase Reference
+
+How the code in this repository fits together: each layer, its public surface, the NLS API endpoints it calls, and the CLI scripts built on top of it. For the upstream REST contract see [`NLS.yaml`](NLS.yaml); for commands and conventions see the root [`CLAUDE.md`](../CLAUDE.md).
+
+## Contents
+
+- [Architecture](#architecture)
+- [Runtime topologies](#runtime-topologies)
+- [Host — `src/host/app.ts`](#host)
+- [Agent — `src/agent/agent.ts`](#agent)
+- [Gateway — `src/client/gateway.ts`](#gateway)
+- [MCP servers — `src/server/`](#mcp-servers)
+- [MCP tools reference](#mcp-tools-reference)
+- [Web API — `src/api/server.ts`](#web-api)
+- [Web frontend — `web/`](#web-frontend)
+- [Shared library — `src/lib/`](#shared-library)
+- [CLI scripts — `src/scripts/`](#cli-scripts)
+- [Configuration](#configuration)
+- [Testing](#testing)
+- [Known gaps and inconsistencies](#known-gaps-and-inconsistencies)
+
+---
+
+## Architecture
+
+```
+┌──────────────────────┐        ┌──────────────────────┐
+│ Host (src/host)      │        │ Web API (src/api)    │  ◄── React UI (web/) via Vite proxy
+│  CLI demo            │        │  /api/chat, /api/tools│
+└─────────┬────────────┘        └─────────┬────────────┘
+          │ owns                          │ owns
+          ▼                               ▼
+     ┌─────────────────────────────────────────┐
+     │ Agent (src/agent)  — Claude tool-use loop│
+     └────────────────────┬────────────────────┘
+                          │ listTools / callTool
+                          ▼
+     ┌─────────────────────────────────────────┐
+     │ MultiServerGateway (src/client)         │
+     │   one MCP SDK Client per server          │
+     └────────────────────┬────────────────────┘
+               stdio      │      Streamable HTTP
+                          ▼
+     ┌─────────────────────────────────────────┐
+     │ MCP server "nls" (src/server)           │
+     │   tools/nls-tools.ts                    │
+     │   tools/league-scraper-tools.ts         │
+     └────────────────────┬────────────────────┘
+                          │ src/lib (fetchJson, apiCall, Wikipedia, cheerio)
+                          ▼
+          NLS REST API · Wikipedia · league websites (Playwright)
+```
+
+The Agent never talks to a server directly — it only sees the Gateway's `listTools()` / `callTool()` interface. The CLI scripts bypass the MCP layers entirely and call `src/lib` directly.
+
+## Runtime topologies
+
+| Mode | Start | Path |
+|------|-------|------|
+| CLI demo, stdio | `pnpm dev:host` | Host spawns `src/server/nls.ts` as a child process via `npx tsx` (or `node build/server/nls.js` when built) |
+| CLI demo, HTTP | `pnpm dev:server:http` then `pnpm dev:host -- --http` (or `MCP_TRANSPORT=http`) | Host connects to `${MCP_HTTP_BASE_URL}/mcp/nls` |
+| Web chat | `pnpm dev:server:http`, `pnpm dev:api`, `pnpm dev:web` | Browser → Vite (5173) → `/api` proxy → API (3001) → MCP HTTP (3000) |
+| External MCP client | `pnpm dev:server:http` | `.mcp.json` registers `http://localhost:3000/mcp/nls` for Claude Code |
+
+---
+
+<a id="host"></a>
+## Host — `src/host/app.ts`
+
+Scripted demo entry point. It:
+
+1. Creates a `MultiServerGateway` and registers one server named `nls` — over stdio by default, or HTTP when `--http` is passed or `MCP_TRANSPORT=http`.
+2. Creates an `Agent`, calls `initialize()` to load tools, and prints the tool list and mode (LLM vs keyword fallback).
+3. Sends two hard-coded messages (`"What can you do?"`, `"List all active clubs in Non League Social"`) and prints the thinking line, each tool call and the answer.
+4. Calls `gateway.close()`.
+
+`serverPath(name)` picks `npx tsx src/server/<name>.ts` when running from source (`import.meta.url` ends in `.ts`), otherwise `node build/server/<name>.js`.
+
+<a id="agent"></a>
+## Agent — `src/agent/agent.ts`
+
+```ts
+class Agent {
+  constructor(gateway: MultiServerGateway)
+  initialize(): Promise<void>            // caches gateway.listTools()
+  get availableTools(): ToolInfo[]
+  get usesLLM(): boolean                 // true when ANTHROPIC_API_KEY is set
+  clearHistory(): void
+  processMessage(msg: string): Promise<AgentResponse>
+}
+
+interface AgentResponse {
+  thinking: string;                                              // short summary, e.g. "Used 2 tool(s) to answer."
+  toolCalls: { tool: string; args: Record<string, unknown>; result: string }[];
+  answer: string;
+}
+```
+
+**LLM mode** (`ANTHROPIC_API_KEY` present):
+
+- MCP tool schemas are mapped 1:1 to Anthropic tools (`name`, `description`, `input_schema` = the MCP `inputSchema`).
+- The user message is appended to `conversationHistory`, which persists across calls until `clearHistory()` — so the web chat is multi-turn.
+- Calls `messages.create` (model `claude-sonnet-4-20250514`, `max_tokens: 1024`) and loops while `stop_reason === "tool_use"`: each `tool_use` block is executed through `gateway.callTool`, errors are caught and returned to the model as `"Error: …"` text, and the `tool_result` blocks are sent back as a user turn.
+- The final text blocks are joined into `answer`.
+
+**Keyword fallback** (no key): substring matching that routes to `get_weather`, `calculate`, `add` and `multiply`. None of those tools exist on the NLS server (see [Known gaps](#known-gaps-and-inconsistencies)), so in practice the fallback only returns the "I have these tools: …" message.
+
+<a id="gateway"></a>
+## Gateway — `src/client/gateway.ts`
+
+MCP requires one `Client` per server, so the gateway is split in two.
+
+**`McpGateway`** — one SDK `Client` (`name: "mcp-gateway"`) and one transport.
+
+| Method | Behaviour |
+|--------|-----------|
+| `connect(command, args)` | `StdioClientTransport` — spawns the server process |
+| `connectHttp(url)` | `StreamableHTTPClientTransport` |
+| `listTools()` | Returns `ToolInfo { name, description?, inputSchema }[]` |
+| `callTool(name, args)` | Validates the raw result with the SDK's `CallToolResultSchema` (throws `ZodError` on mismatch), then joins all `text` content items with `\n`. Non-text content is dropped. |
+| `close()` | Closes the client |
+
+**`MultiServerGateway`** — presents many servers as one tool surface.
+
+| Method | Behaviour |
+|--------|-----------|
+| `addServer({ name, command, args })` | Connects over stdio, lists tools and records `toolName → serverName` in `toolRoutes` |
+| `addHttpServer({ name, url })` | Same, over Streamable HTTP |
+| `listTools()` | Concatenates every server's tools (fetched live, not from the route map) |
+| `callTool(name, args)` | Routes by `toolRoutes`; throws `Unknown tool "<name>". Known tools: …` if unrouted |
+| `close()` | Closes every gateway in parallel and clears both maps |
+
+If two servers expose the same tool name, the server added last wins the route.
+
+<a id="mcp-servers"></a>
+## MCP servers — `src/server/`
+
+Both entry points create an `McpServer({ name: "nls", version: "1.0.0" })`.
+
+| File | Transport | Tools registered |
+|------|-----------|------------------|
+| `nls.ts` | stdio | `registerNlsTools` **and** `registerLeagueScraperTools` |
+| `http.ts` | Streamable HTTP on `PORT` (default 3000) | `registerNlsTools` only |
+
+`http.ts` uses the SDK's `createMcpExpressApp()` and mounts `/mcp/nls`:
+
+- `POST` — stateless: a fresh `McpServer` and `StreamableHTTPServerTransport({ sessionIdGenerator: undefined })` are created per request and closed when the response closes. Unhandled errors return JSON-RPC `-32603`.
+- `GET` / `DELETE` — `405` with JSON-RPC `-32000 "Method not allowed."`.
+
+Adding a tool: see [`src/server/CLAUDE.md`](../src/server/CLAUDE.md). Tools are registered with `server.registerTool(name, { description, inputSchema }, handler)`, where `inputSchema` is a Zod raw shape.
+
+## MCP tools reference
+
+All handlers return `{ content: [{ type: "text", text }] }`; failures set `isError: true` and a text starting `Error:` or `Failed:`. Base URLs come from `NLS_API` (see [Configuration](#configuration)).
+
+### `tools/nls-tools.ts` — `registerNlsTools(server)`
+
+| Tool | Input | Upstream call | Response validation |
+|------|-------|---------------|---------------------|
+| `club_list` | `filter: "active" \| "all"` (default `"all"`) | `GET v2/ClubApi/ClubList` | `ClubSchema[]`; `"active"` keeps `Active === true` |
+| `get_pyramid` | — | `GET v1/PyramidApi/GetPyramid` | `PyramidLeagueClubSchema[]` |
+| `get_wiki_page` | `name: string` | `GET v3/WikiPageApi/WikiPages/{name}` | none |
+| `get_reference_data` | — | `GET v2/ReferenceDataApi/ReferenceData/` | none |
+| `club_search` | `term: string` | `GET v1/ClubApi/ClubSearch/{term}` (URI-encoded) | none |
+| `club_detail` | `urlFriendlyName: string` | `GET v2/ClubApi/ClubFullDetail/{urlFriendlyName}` | none |
+| `club_detail_by_guid` | `guid: string` | `GET v2/ClubApi/ClubFullDetailByGuid/{guid}` | none |
+| `search_pyramids` | optional `pyramidId`, `leagueName`, `leagueUrl`, `pyramidStep`, `wikipedia` | `GET v3/PyramidApi/Pyramids?…` (only supplied filters are sent) | `PyramidLeagueClubSchema[]` |
+| `clone_club` | `sourceClubGuid`, `newClubName`, optional `wikiUrl`, `pyramidId` | via [`cloneClub`](#club-clonets) | — |
+| `set_club_inactive` | `guid` | via [`setClubInactive`](#club-statusts) | — |
+| `get_pyramid_wikipedia_section` | optional `pyramidId`, `leagueName` | `v3/PyramidApi/Pyramids`, takes the **first** match, fetches its `wikipedia` article and runs `extractWikipediaSection(html, wikiPageSection)` | Returns `{ league, wikipedia, wikiPageSection, clubs, paragraphs, tableRows }` |
+
+`PyramidLeagueClubSchema` fields: `pyramidId`, `leagueName`, `leagueUrl`, `pyramidStep`, `pyramidStepInactive`, `wikipedia`, `wikiPageSection`, `websiteClubsPage` (nullable — returned by the live API but absent from `NLS.yaml`), `clubs: ClubSchema[]`.
+
+`ClubSchema` mirrors the v2 `ClubEntity`: `ClubID`, `ClubName`, `ClubAddress`, `ContactEmailAddr`, `MainWebsite`, `LongLat`, `Source`, `ClubPostcode`, `UrlFriendlyName`, `PyramidId` (string), `Nicknames`, `Active`, `ClubGuid`, `MinorClub`, `DisableAutoUpdate`, `StatusTypeId`.
+
+### `tools/league-scraper-tools.ts` — `registerLeagueScraperTools(server)`
+
+Both tools launch headless Chromium through Playwright, wait for `networkidle`, and always close the browser.
+
+| Tool | Input | Returns |
+|------|-------|---------|
+| `scrape_league_clubs` | `url` (URL), `selector` (CSS), `attribute` (default `"textContent"`) | `{ name, url }[]` — `name` is the text or named attribute; `url` is the element's `href` if it is an `<a>`, else its first descendant `<a>`, else `null` |
+| `get_national_league_clubs` | `url` (e.g. `https://www.thenationalleague.org.uk/clubs/national`) | `{ url, clubs }` — clubs from `a.content-card` elements with absolute `href`, name taken from the card image's `alt` |
+
+The exported helpers `scrapeClubs(pageUrl, selector, attribute)` and `scrapeNationalLeague(url)` are reused by `src/scripts/league-scraper.ts`. More detail: [`src/server/tools/LEAGUE-SCRAPER.md`](../src/server/tools/LEAGUE-SCRAPER.md).
+
+---
+
+<a id="web-api"></a>
+## Web API — `src/api/server.ts`
+
+Express app with `cors()` and `express.json()`. On startup it connects a `MultiServerGateway` to `${MCP_HTTP_BASE_URL ?? "http://localhost:3000"}/mcp/nls` and initialises one shared `Agent`; if that fails it logs and exits with code 1 (so the MCP HTTP server must already be running).
+
+| Route | Body | Response |
+|-------|------|----------|
+| `GET /api/tools` | — | `ToolInfo[]` |
+| `POST /api/chat` | `{ message: string }` (min length 1, Zod-validated) | `AgentResponse`; `400 { error }` on invalid body; `500 { error: "Failed to process message" }` on agent failure |
+| `POST /api/chat/reset` | — | `{ ok: true }` after `agent.clearHistory()` |
+
+Listens on `API_PORT` (default 3001). There is one `Agent`, so conversation history is shared by every client of the server.
+
+<a id="web-frontend"></a>
+## Web frontend — `web/`
+
+Separate package (React 19, Vite, Tailwind 4). `vite.config.ts` proxies `/api` to `http://localhost:3001`. `App.tsx` keeps a `ChatMessage[]` list, posts each input to `/api/chat`, and renders the assistant's `answer` together with its `thinking` and `toolCalls`.
+
+---
+
+<a id="shared-library"></a>
+## Shared library — `src/lib/`
+
+### `generic/fetch-json.ts`
+
+```ts
+class HttpError extends Error { readonly status: number }
+
+fetchJson<T>(url, options?: { method?: string; body?: unknown }, schema?: z.ZodType<T>): Promise<T>
+```
+
+- Sends `Accept: application/json`; when `body` is given, JSON-encodes it and adds `Content-Type`.
+- On a non-2xx status throws `HttpError` whose message includes status, method, URL and the first 300 characters of the response body.
+- Parses with `schema.parse` when a schema is given (throws `ZodError`); otherwise casts.
+- Logs requests and responses to stderr when `DEBUG=1` or `DEBUG=true`.
+
+### `generic/api-call.ts`
+
+```ts
+apiCall<T>(url, options?, schema?, transform?: (data: T) => unknown): Promise<ApiCallResult>
+```
+
+Wraps `fetchJson` into an MCP tool result. Success: the JSON-stringified (optionally transformed) data. Errors never throw — they become `isError: true` results:
+
+| Cause | Text |
+|-------|------|
+| `ZodError` | `Error: API response failed validation — …` |
+| `HttpError` | `Error: API returned <status> …` |
+| anything else | `Error: fetch failed — …` |
+
+### `generic/html-extract.ts`
+
+cheerio-based Wikipedia HTML parsing. Relative links are resolved to `https://en.wikipedia.org` (handles absolute, `//`, `./` and `/` forms).
+
+| Export | Purpose |
+|--------|---------|
+| `extractTextBySelector(html, selector)` | Trimmed, non-empty text of every match |
+| `extractWikipediaSection(html, sectionId)` | Returns `{ clubs: { name, url }[], paragraphs, tableRows }` — see below |
+| `extractClubWebsiteFromWikiPage(html)` | Infobox "Website" row, else the first "official website" link under `External_links`; `null` if neither |
+| `extractClubLeagueFromWikiPage(html)` | Infobox "League" row link as `{ name, url }`, or `null` |
+
+`extractWikipediaSection` has two modes, chosen by whether `sectionId` looks like a CSS selector (contains whitespace, `>`, `.`, `[` or `:`):
+
+- **CSS selector** — every match becomes a club. A trailing `> a` is stripped so the parent cell is selected instead, which keeps clubs that have no link (`url: ""`). Invalid selectors return empty results.
+- **Section ID** — spaces become underscores and the element with that `id` is located. Scope is the enclosing `<section>` (Parsoid HTML) or, for regular article HTML, the siblings after the heading (or its `div.mw-heading` wrapper) up to the next heading of the same or higher level. Paragraphs are collected from the scope. Club rows come from:
+  1. the table right after `<span id="sports-table-{sectionId}">` (the `{{Sports table}}` module) if one exists, otherwise
+  2. every table in scope **except** infoboxes, `role="presentation"` layout tables and `plainrowheaders` head-to-head results grids.
+
+  In each row the club is the first cell containing a link, so it works whether or not the table has a position column.
+
+### `nls/config.ts`
+
+```ts
+NLS_API = { v1: `${root}/api`, v2: `${root}/api/v2`, v3: `${root}/api/v3` }
+// root = NLS_API_BASE_URL ?? "https://nonleaguesocial.co.uk"
+```
+
+### `nls/wikipedia.ts`
+
+Re-exports the `html-extract` helpers and adds fetchers. Each throws `Error("Wikipedia: <status> <text> for …")` on non-2xx.
+
+| Function | Source |
+|----------|--------|
+| `fetchWikipediaPage(name)` | REST `page/summary` → `extract` text |
+| `fetchWikipediaHtml(name)` | REST `page/html` (Parsoid HTML) |
+| `fetchWikipediaPageHtml(name)` | `${WIKIPEDIA_WIKI_URL}/{name}` — the rendered article, sent with a browser `User-Agent` |
+| `fetchWikipediaPageHtmlByUrl(url)` | Same, for a full URL |
+
+### `nls/wiki.ts` — NLS wiki pages
+
+Endpoint `v3/WikiPageApi/WikiPages`. Responses are validated as `WikiPage { WikiPageID, WikiPageName, WikiContent, CreatedDate, ModifiedDate }` (passthrough).
+
+| Function | Behaviour |
+|----------|-----------|
+| `getWikiPage(name)` | `GET …/{name}`; returns `null` on 404 |
+| `createWikiPage(name, content)` | `POST …` with `{ WikiPageName, WikiContentBase64 }` |
+| `updateWikiPage(name, content)` | `POST …/{name}` with the same body |
+| `getOrCreateWikiPage(name, wikipediaName, { refresh? })` | Returns the existing page unless `refresh`; otherwise fetches Parsoid HTML for `wikipediaName` and creates or updates |
+
+<a id="club-statusts"></a>
+### `nls/club-status.ts`
+
+`setClubInactive(guid): Promise<{ success: true; clubName } | { success: false; errors }>` — reads `v2/ClubApi/ClubFullDetailByGuid/{guid}`, re-posts it to `v2/ClubApi/EditClub` with `Active: false` (and `ClubAddress: "tbc"` when blank, because EditClub requires an address). `fluentErrors` in the response become `errors`.
+
+### `nls/club-pyramid.ts`
+
+`updateClubPyramid(clubGuid, pyramidId): Promise<EditClubResponse>` moves a club to another league.
+
+- `POST /api/ClubApi/UpdateClubPyramid` fails on the server side (Entity Framework change-tracker error), so this function reads the club, parses it with `ClubEntitySchema` (which strips non-entity fields such as `Socials`), and writes it back through `v2/ClubApi/EditClub` with only `PyramidId` changed (sent as a string). A blank address becomes `"tbc"`.
+- If EditClub returns `fluentErrors` it throws — the message notes the update **may still have been applied**, because that has been seen in practice.
+- EditClub does **not** enforce `DisableAutoUpdate`; callers must check it.
+
+<a id="club-clonets"></a>
+### `nls/club-clone.ts`
+
+`cloneClub(sourceGuid, newName, wikiUrl?, pyramidId?): Promise<CloneResult>`
+
+1. Reads the source club (`ClubFullDetailByGuid`).
+2. Searches `v1/ClubApi/ClubSearch/{newName}`. A case-insensitive exact name match is reused (`alreadyExisted: true`); otherwise `v2/ClubApi/AddClub` creates a club with the source's address, postcode, website, location, email, nicknames and `MinorClub`, plus `Active: true`, `DisableAutoUpdate: true`, `StatusTypeId: 1`. `ClubID` 0 or `fluentErrors` → `{ success: false }`.
+3. Wiki link = `wikiUrl ?? source.ClubWikiLink`. If the target already has the same link nothing happens; if it has a different one a mismatch is logged and it is left as is; if it has none, `v2/ClubApi/AddClubSocial` is called with `SocialMedia_SocialMediaID: 10` (Wikipedia).
+4. When `pyramidId` is given, calls `updateClubPyramid`.
+
+---
+
+<a id="cli-scripts"></a>
+## CLI scripts — `src/scripts/`
+
+Each script loads `.env`, accepts `--debug` (sets `DEBUG=1` for `fetchJson` logging), and runs with `pnpm <name>` or `tsx src/scripts/<name>.ts`. Scripts that call `bail()` print usage on bad arguments.
+
+| Script | Purpose | Writes to NLS? |
+|--------|---------|----------------|
+| `wiki` | Get, create, update or get-or-create an NLS wiki page | yes (create/update) |
+| `pyramid` | Query `v3/PyramidApi/Pyramids` with filters and print the JSON | no |
+| `league-scraper` | Run the Playwright scrapers from the CLI | no |
+| `wikipedia-section` | Print `extractWikipediaSection` output for one league | no |
+| `wikipedia-check` | Check every active league's configured section still yields clubs | no |
+| `wikipedia-fix` | Suggest corrected `:nth-child(n)` selectors for broken CSS sections | no (prints only) |
+| `pyramid-wikipedia` | Find each league's current-season article and club section → `pyramid-wikipedia.csv` | no |
+| `pyramid-wikipedia-clubs` | Match season-article clubs against NLS → `pyramid-wikipedia-clubs.csv` | optional |
+| `wikipedia-club-check` | Full outer join of Wikipedia vs NLS for every league → `wiki-pyramid-check.csv` | optional |
+
+### `wiki`
+
+```bash
+pnpm wiki -- --name <page> --method get|create|update|getOrCreate \
+  [--content <text>] [--wikipedia-name <title>] [--refresh]
+```
+
+`create`/`update` require `--content`; `getOrCreate` requires `--wikipedia-name`.
+
+### `pyramid`
+
+```bash
+pnpm pyramid -- [--pyramid-id <id>] [--league-name <name>] [--league-url <slug>] \
+  [--pyramid-step <n>] [--wikipedia <title>]
+```
+
+### `league-scraper`
+
+```bash
+pnpm league-scraper -- --method national-league [--competition national|north|south]
+pnpm league-scraper -- --method generic --url <url> --selector <css> [--attribute <attr>]
+# --dump-html saves the rendered page to league-scraper-dump.html instead of scraping
+```
+
+### `wikipedia-section`
+
+```bash
+pnpm wikipedia-section -- --pyramid-id <id> | --league-name <name> [--selector <css-or-id>]
+```
+
+`--selector` overrides the league's stored `wikiPageSection`.
+
+### `wikipedia-check`
+
+Lists every active league with `wikipedia` and `wikiPageSection` set, showing Wikipedia club count vs active NLS club count. A league is flagged stale when extraction returns 0 clubs or errors. `--onlystale` prints only stale leagues, with their selector.
+
+### `wikipedia-fix`
+
+For each league whose selector returns fewer than 5 results, tries `:nth-child(1..80)` in place of the first `:nth-child(n)` in the selector until it gets at least `max(5, 50% of active NLS clubs)` results, then prints the fixed selector. It does not write the fix back.
+
+### `pyramid-wikipedia`
+
+```bash
+pnpm pyramid-wikipedia -- [--season 2025-26]
+```
+
+For each active league with a `wikipedia` title, ordered by step then name:
+
+1. **Season link.** Uses the title itself if it already contains the season (hyphen or en dash). Otherwise tries the article `"<season> <title>"`, then `findCurrentSeasonLink` on the league article, then `rewritePreviousSeasonLink` (rewrites a previous-season link to the target season and checks it exists).
+2. **Redirect guard.** Resolves redirects and rejects the result if it no longer contains the league's normalised title, then retries once through the previous-season rewrite.
+3. **Section.** Season HTML is cached per page (key decoded, en dash folded to hyphen). Candidate sections are tried in order — stadia/grounds sections (`findStadiaSections`), division-name sections (`findLeagueDivisionSections`), then the NLS-configured `wikiPageSection`. The first one that yields clubs wins. Each `(page, section)` pair is claimed once, so leagues sharing a season article (e.g. divisions of one league) do not reuse the same section.
+
+Output columns: `Step,League,CurrentWikipedia,SeasonLink,Clubs,Section,FirstClub`. Sentinel values such as `(no <season> link found)`, `ERROR: …` and `(not found)` mark failures. Exported for tests: `parseArgs`, `resolveHref`, `previousSeasonVariants`, `rewriteSeasonInUrl`, `rewritePreviousSeasonLink`, `findCurrentSeasonLink`, `findLeagueDivisionSections`.
+
+### `pyramid-wikipedia-clubs`
+
+Reads `pyramid-wikipedia.csv` (rows where `SeasonLink` is a URL and `Section` resolved), extracts each league's clubs, and matches them against every NLS club (inactive ones included) using `matchNlsClub`. Steps are tried in order and the first hit wins:
+
+1. Exact normalised wiki URL.
+2. URL after stripping `F.C.`/`A.F.C.`-style patterns, on either side.
+3. Exact name among clubs already assigned to this league.
+4. Name with the FC suffix stripped and special characters folded (`&`, apostrophes, …), across all clubs.
+
+When several clubs match, a club in the same league is preferred, otherwise the lowest step. Status: `MATCHED`, `MATCHED_WRONG_LEAGUE`, `MATCHED_UNASSIGNED` (no league) or `WIKI_ONLY` (no match).
+
+Write modes (interactive `y/n/q` prompts unless `--bulk`):
+
+- `--add-wiki-only` — creates each `WIKI_ONLY` club via `AddClub` + `AddClubSocial`, taking the website from the club's Wikipedia infobox.
+- `--fix-wrong-league` — `selectWrongLeagueFixes` removes duplicate rows and never includes `DisableAutoUpdate` clubs. In bulk mode it also skips inactive clubs and clubs that are wrong-league under more than one league. The remaining clubs are moved with `updateClubPyramid`.
+
+Exported for tests: `buildNlsIndexes`, `matchNlsClub`, `selectWrongLeagueFixes`, types `NLSClub`, `WrongLeagueCandidate`.
+
+### `wikipedia-club-check`
+
+Older, wider check, driven by each league's configured `wikipedia`/`wikiPageSection` instead of the season CSV. It does a full outer join per league and adds these statuses on top of the four above:
+
+| Status | Meaning |
+|--------|---------|
+| `URL_MISMATCH` | Name matched a club in this league but the wiki URLs differ |
+| `PYRAMID_ONLY` | NLS club assigned to the league but absent from the Wikipedia section |
+| `UNASSIGNED` | Active NLS club with no league |
+| `NO_WIKI_LEAGUE` | Club assigned to a league with no Wikipedia page configured |
+
+For `PYRAMID_ONLY` / `UNASSIGNED` / `NO_WIKI_LEAGUE` clubs that have a wiki URL, it fetches the club's own article and records the infobox league (`WikiClubLeague`, `WikiClubLeagueStep`, or `NO_LEAGUE_LINK` / `NOT IN PYRAMID` / `FETCH_ERROR`).
+
+Output defaults to `wiki-pyramid-check.csv` (`--output <file>` to change). Write modes (`--bulk` skips prompts):
+
+- `--clone` — `cloneClub` for `MATCHED_WRONG_LEAGUE` rows (creates a separate club, e.g. a reserve side that shares the first team's wiki page).
+- `--deactivate-no-league` — `setClubInactive` for `UNASSIGNED` clubs whose Wikipedia article has no league link.
+- `--fix-matched-no-wiki` — adds the Wikipedia social link to matched clubs that have none in NLS.
+
+---
+
+## Configuration
+
+| Variable | Used by | Default |
+|----------|---------|---------|
+| `ANTHROPIC_API_KEY` | Agent (enables LLM mode) | unset → keyword fallback |
+| `NLS_API_BASE_URL` | `lib/nls/config.ts` | `https://nonleaguesocial.co.uk` |
+| `WIKIPEDIA_API_URL` | `lib/nls/wikipedia.ts` (REST summary/html) | `https://en.wikipedia.org/api/rest_v1` |
+| `WIKIPEDIA_WIKI_URL` | `lib/nls/wikipedia.ts` (rendered articles) | `https://en.wikipedia.org/wiki` |
+| `MCP_TRANSPORT` | Host (`http` = HTTP mode) | stdio |
+| `MCP_HTTP_BASE_URL` | Host (HTTP mode), Web API | `http://localhost:3000` |
+| `PORT` | `src/server/http.ts` | `3000` |
+| `API_PORT` | `src/api/server.ts` | `3001` |
+| `DEBUG` | `fetchJson` request logging (`1` or `true`) | off |
+
+## Testing
+
+Vitest; test files sit next to their source (`foo.ts` → `foo.test.ts`). `pnpm test` runs everything; `pnpm vitest run <file>` runs one file.
+
+| Test file | Covers |
+|-----------|--------|
+| `src/lib/generic/fetch-json.test.ts` | Headers, body encoding, `HttpError`, schema parsing |
+| `src/lib/generic/api-call.test.ts` | MCP content-block formatting of results and errors |
+| `src/lib/generic/html-extract.test.ts` | Section scoping, sports-table anchor, table exclusions, link resolution, infobox extraction |
+| `src/lib/nls/wiki.test.ts`, `wikipedia.test.ts`, `club-pyramid.test.ts` | NLS wiki CRUD, Wikipedia fetchers, EditClub write-back |
+| `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids` |
+| `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable) |
+| `src/scripts/pyramid-wikipedia.test.ts`, `pyramid-wikipedia-clubs.test.ts` | Season-link resolution, section discovery, club matching, wrong-league selection |
+
+Not covered: `agent.ts`, `gateway.ts`, the server entry points, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, `club-clone.ts`, `club-status.ts`, the Playwright scrapers and most smaller scripts.
+
+## Known gaps and inconsistencies
+
+Found while writing this document. Listed here rather than fixed.
+
+- **Agent model ID.** `CLAUDE.md` says the agent uses `claude-sonnet-4-6`; the code uses `claude-sonnet-4-20250514`.
+- **Keyword fallback is stale.** It targets `get_weather`, `calculate`, `add` and `multiply`, which no server exposes.
+- **HTTP server has fewer tools.** `http.ts` registers only `registerNlsTools`, so the league scraper tools are missing over HTTP — and therefore from the web chat and `.mcp.json` clients. `src/server/CLAUDE.md` says both entry points register the same tool sets.
+- **Registration API wording.** `CLAUDE.md` describes `server.tool(name, schema, handler)`; the code uses `server.registerTool(name, { description, inputSchema }, handler)`.
+- **Unencoded path segments.** `get_wiki_page`, `club_detail` and `club_detail_by_guid` insert their input into the URL without `encodeURIComponent`. `club_search` does encode.
+- **Unvalidated tool responses.** `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail` and `club_detail_by_guid` pass no Zod schema, despite the convention that every external response is validated.
+- **Package manager.** `dev:web` runs `npm run dev` and the Host spawns servers through `npx tsx`; the project otherwise uses pnpm.
+- **Shared chat history.** The Web API keeps one `Agent`, so every browser session shares one conversation.
