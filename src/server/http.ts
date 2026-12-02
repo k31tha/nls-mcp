@@ -16,10 +16,12 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import type { Request, Response } from "express";
 import { registerNlsTools } from "./tools/nls-tools.js";
+import { registerLeagueScraperTools } from "./tools/league-scraper-tools.js";
 
-function createNlsServer(): McpServer {
+export function createNlsServer(): McpServer {
   const server = new McpServer({ name: "nls", version: "1.0.0" });
   registerNlsTools(server);
+  registerLeagueScraperTools(server);
   return server;
 }
 
