@@ -148,9 +148,17 @@ Both entry points create an `McpServer({ name: "nls", version: "1.0.0" })` with 
 | File | Transport |
 |------|-----------|
 | `nls.ts` | stdio |
-| `http.ts` | Streamable HTTP on `PORT` (default 3000) |
+| `http.ts` | Streamable HTTP on `MCP_HTTP_HOST:PORT` (default `127.0.0.1:3000`) |
 
-In `http.ts` the server is built by the exported `createNlsServer()`, which `http.test.ts` uses to check the registered tools. `http.ts` uses the SDK's `createMcpExpressApp()` and mounts `/mcp/nls`:
+In `http.ts` the server is built by the exported `createNlsServer()`, which `http.test.ts` uses to check the registered tools.
+
+**Binding.** `/mcp/nls` has no authentication, and `scrape_league_clubs` loads any URL in a headless browser. For that reason `http.ts` listens on loopback only by default. One `HOST` value (`MCP_HTTP_HOST`, default `127.0.0.1`) is passed both to `createMcpExpressApp({ host })` and to `app.listen(PORT, HOST)`. Both need it:
+- the app adds the SDK's Host-header check against DNS rebinding only when the host is a loopback name;
+- the listener's host decides which network interfaces accept connections.
+
+The Host-header check alone doesn't stop another machine, because it can send `Host: localhost`. Setting `MCP_HTTP_HOST=0.0.0.0` (e.g. in a container) exposes the endpoint to the network. The SDK then logs a warning that DNS rebinding protection is off. `localhost` clients still connect: Node falls back from `::1` to `127.0.0.1`.
+
+`http.ts` mounts `/mcp/nls`:
 
 - `POST` — stateless: a fresh `McpServer` and `StreamableHTTPServerTransport({ sessionIdGenerator: undefined })` are created per request and closed when the response closes. Unhandled errors return JSON-RPC `-32603`.
 - `GET` / `DELETE` — `405` with JSON-RPC `-32000 "Method not allowed."`.
@@ -441,6 +449,7 @@ Output defaults to `wiki-pyramid-check.csv` (`--output <file>` to change). Write
 | `MCP_TRANSPORT` | Host (`http` = HTTP mode) | stdio |
 | `MCP_HTTP_BASE_URL` | Host (HTTP mode), Web API | `http://localhost:3000` |
 | `PORT` | `src/server/http.ts` | `3000` |
+| `MCP_HTTP_HOST` | `src/server/http.ts` (bind address and DNS rebinding host) | `127.0.0.1` |
 | `API_PORT` | `src/api/server.ts` | `3001` |
 | `DEBUG` | `fetchJson` request logging (`1` or `true`) | off |
 
@@ -458,7 +467,7 @@ Vitest; test files sit next to their source (`foo.ts` → `foo.test.ts`). `pnpm 
 | `src/lib/nls/wiki.test.ts`, `wikipedia.test.ts`, `club-pyramid.test.ts` | NLS wiki CRUD, Wikipedia fetchers, EditClub write-back, GUID encoding in `updateClubPyramid` |
 | `src/lib/nls/club-status.test.ts`, `club-clone.test.ts` | GUID encoding in `setClubInactive` and `cloneClub` |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid` |
-| `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client) |
+| `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST` |
 | `src/agent/agent.test.ts` | Keyword fallback: each routing rule, the "only call exposed tools" guard, and that the removed demo keywords no longer call a tool (fake gateway, `ANTHROPIC_API_KEY` unset) |
 | `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable) |
 | `src/scripts/pyramid-wikipedia.test.ts`, `pyramid-wikipedia-clubs.test.ts` | Season-link resolution, section discovery, club matching, wrong-league selection |
@@ -469,7 +478,8 @@ Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request han
 
 Found while writing this document. Listed here rather than fixed.
 
-- **Scraper reachable without auth.** `scrape_league_clubs` loads any URL in a headless browser. `http.ts` has no authentication, and `app.listen(PORT)` names no host, so other machines that can reach port 3000 can make the server load any page, including internal addresses.
+- **`tools/list` fails over HTTP.** Found while verifying #28 and present on `main` before it. A `tools/list` POST to `/mcp/nls` gets a malformed response (`Response does not match the HTTP/1.1 protocol (Invalid character in chunk size)`), so the SDK client's `listTools()` times out even though `connect()` succeeds. `initialize` is fine. The Web API calls `listTools()` at startup through `agent.initialize()`, so the web chat is likely affected. Cause not yet identified.
+- **No authentication on `/mcp/nls`.** It is bound to loopback by default (#28), so anyone with local access, or with network access when `MCP_HTTP_HOST` is widened, can call every tool. That includes `scrape_league_clubs` and the NLS write tools `clone_club` and `set_club_inactive`.
 - **Registration API wording.** `CLAUDE.md` describes `server.tool(name, schema, handler)`; the code uses `server.registerTool(name, { description, inputSchema }, handler)`.
 - **Unencoded GUIDs in two scripts.** `pyramid-wikipedia-clubs.ts` (line 391) and `wikipedia-club-check.ts` (lines 428 and 731) still put the club GUID into `ClubFullDetailByGuid/{guid}` without `encodeURIComponent`. Those GUIDs come from NLS's own `ClubList` response, not user input, so the risk is low, but it's inconsistent with the tools (#22) and `src/lib/nls` (#26).
 - **Unvalidated tool responses.** `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail` and `club_detail_by_guid` pass no Zod schema, despite the convention that every external response is validated.
