@@ -35,7 +35,7 @@ export type StatusResult =
 
 export async function setClubInactive(guid: string): Promise<StatusResult> {
   const club = await fetchJson(
-    `${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${guid}`,
+    `${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${encodeURIComponent(guid)}`,
     undefined,
     ClubFullSchema,
   );

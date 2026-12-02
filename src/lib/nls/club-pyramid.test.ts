@@ -160,3 +160,15 @@ describe("updateClubPyramid", () => {
     expect(body.ClubAddress).toBe(clubDetail.ClubAddress);
   });
 });
+
+describe("updateClubPyramid — GUID encoding", () => {
+  it("URI-encodes the club GUID as a single path segment", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(jsonResponse(null, false, 404, "Not Found"));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await expect(updateClubPyramid("abc/def?x=1#y", 1500)).rejects.toThrow(HttpError);
+
+    const [getUrl] = fetchSpy.mock.calls[0] as [string];
+    expect(getUrl.endsWith("/ClubApi/ClubFullDetailByGuid/abc%2Fdef%3Fx%3D1%23y")).toBe(true);
+  });
+});

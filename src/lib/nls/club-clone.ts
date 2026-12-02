@@ -51,7 +51,7 @@ export async function cloneClub(
   pyramidId?: number,
 ): Promise<CloneResult> {
   const source = await fetchJson(
-    `${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${sourceGuid}`,
+    `${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${encodeURIComponent(sourceGuid)}`,
     undefined,
     SourceClubSchema,
   );
@@ -120,7 +120,7 @@ export async function cloneClub(
 
   // Check existing wiki social on the club
   const detail = await fetchJson(
-    `${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${clubGuid}`,
+    `${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${encodeURIComponent(clubGuid)}`,
     undefined,
     ClubWikiLinkSchema,
   );
