@@ -177,7 +177,7 @@ All handlers return `{ content: [{ type: "text", text }] }`; failures set `isErr
 | `set_club_inactive` | `guid` | via [`setClubInactive`](#club-statusts) | — |
 | `get_pyramid_wikipedia_section` | optional `pyramidId`, `leagueName` | `v3/PyramidApi/Pyramids`, takes the **first** match, fetches its `wikipedia` article and runs `extractWikipediaSection(html, wikiPageSection)` | Returns `{ league, wikipedia, wikiPageSection, clubs, paragraphs, tableRows }` |
 
-Path parameters in this table (`{name}`, `{term}`, `{urlFriendlyName}`, `{guid}`) go through `encodeURIComponent`, so input such as `fc halifax/town?x=1` is sent as one path segment rather than splitting into extra segments, a query string or a fragment.
+Path parameters in this table (`{name}`, `{term}`, `{urlFriendlyName}`, `{guid}`) go through `encodeURIComponent`, so input such as `fc halifax/town?x=1` is sent as one path segment rather than splitting into extra segments, a query string or a fragment. The `src/lib/nls` functions behind `clone_club` and `set_club_inactive` (`cloneClub`, `setClubInactive`, `updateClubPyramid`) encode the club GUID in their `ClubFullDetailByGuid/{guid}` requests the same way.
 
 `PyramidLeagueClubSchema` fields: `pyramidId`, `leagueName`, `leagueUrl`, `pyramidStep`, `pyramidStepInactive`, `wikipedia`, `wikiPageSection`, `websiteClubsPage` (nullable — returned by the live API but absent from `NLS.yaml`), `clubs: ClubSchema[]`.
 
@@ -455,14 +455,15 @@ Vitest; test files sit next to their source (`foo.ts` → `foo.test.ts`). `pnpm 
 | `src/lib/generic/fetch-json.test.ts` | Headers, body encoding, `HttpError`, schema parsing |
 | `src/lib/generic/api-call.test.ts` | MCP content-block formatting of results and errors |
 | `src/lib/generic/html-extract.test.ts` | Section scoping, sports-table anchor, table exclusions, link resolution, infobox extraction |
-| `src/lib/nls/wiki.test.ts`, `wikipedia.test.ts`, `club-pyramid.test.ts` | NLS wiki CRUD, Wikipedia fetchers, EditClub write-back |
+| `src/lib/nls/wiki.test.ts`, `wikipedia.test.ts`, `club-pyramid.test.ts` | NLS wiki CRUD, Wikipedia fetchers, EditClub write-back, GUID encoding in `updateClubPyramid` |
+| `src/lib/nls/club-status.test.ts`, `club-clone.test.ts` | GUID encoding in `setClubInactive` and `cloneClub` |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid` |
 | `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client) |
 | `src/agent/agent.test.ts` | Keyword fallback: each routing rule, the "only call exposed tools" guard, and that the removed demo keywords no longer call a tool (fake gateway, `ANTHROPIC_API_KEY` unset) |
 | `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable) |
 | `src/scripts/pyramid-wikipedia.test.ts`, `pyramid-wikipedia-clubs.test.ts` | Season-link resolution, section discovery, club matching, wrong-league selection |
 
-Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, `club-clone.ts`, `club-status.ts`, the Playwright scrapers and most smaller scripts.
+Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, the main flows of `club-clone.ts` and `club-status.ts` (only their GUID encoding is tested), the Playwright scrapers and most smaller scripts.
 
 ## Known gaps and inconsistencies
 
@@ -470,7 +471,7 @@ Found while writing this document. Listed here rather than fixed.
 
 - **Scraper reachable without auth.** `scrape_league_clubs` loads any URL in a headless browser. `http.ts` has no authentication, and `app.listen(PORT)` names no host, so other machines that can reach port 3000 can make the server load any page, including internal addresses.
 - **Registration API wording.** `CLAUDE.md` describes `server.tool(name, schema, handler)`; the code uses `server.registerTool(name, { description, inputSchema }, handler)`.
-- **Unencoded GUIDs in `src/lib/nls`.** `setClubInactive` (`club-status.ts`), `updateClubPyramid` (`club-pyramid.ts`) and `cloneClub` (`club-clone.ts`) put the club GUID into `ClubFullDetailByGuid/{guid}` without `encodeURIComponent`. The `set_club_inactive` and `clone_club` tools pass their `guid` / `sourceClubGuid` input straight through to these functions. The direct tool URLs were fixed in #22.
+- **Unencoded GUIDs in two scripts.** `pyramid-wikipedia-clubs.ts` (line 391) and `wikipedia-club-check.ts` (lines 428 and 731) still put the club GUID into `ClubFullDetailByGuid/{guid}` without `encodeURIComponent`. Those GUIDs come from NLS's own `ClubList` response, not user input, so the risk is low, but it's inconsistent with the tools (#22) and `src/lib/nls` (#26).
 - **Unvalidated tool responses.** `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail` and `club_detail_by_guid` pass no Zod schema, despite the convention that every external response is validated.
 - **Package manager.** `dev:web` runs `npm run dev` and the Host spawns servers through `npx tsx`; the project otherwise uses pnpm.
 - **Test files in the build output.** `tsconfig.json` includes all of `src/`, so `build/` ships compiled `*.test.js` files. Vitest ignores them (see [Testing](#testing)), but they are dead weight in the build.
