@@ -51,7 +51,7 @@ export type EditClubResponse = z.infer<typeof EditClubResponseSchema>;
  */
 export async function updateClubPyramid(clubGuid: string, pyramidId: number): Promise<EditClubResponse> {
   const current = await fetchJson(
-    `${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${clubGuid}`,
+    `${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${encodeURIComponent(clubGuid)}`,
     undefined,
     ClubEntitySchema,
   );
