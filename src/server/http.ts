@@ -80,12 +80,16 @@ function mountMcpEndpoint(
 
 // ── Bootstrap ────────────────────────────────────────────────
 
-const app = createMcpExpressApp();
+// No auth on /mcp/nls, so stay on loopback unless MCP_HTTP_HOST opts out.
+// The same host must reach both calls: createMcpExpressApp only applies its
+// DNS rebinding protection, and listen only restricts the interface, for it.
+const HOST = process.env.MCP_HTTP_HOST ?? "127.0.0.1";
+const app = createMcpExpressApp({ host: HOST });
 
 mountMcpEndpoint(app, "/mcp/nls", createNlsServer);
 
 const PORT = parseInt(process.env.PORT ?? "3000", 10);
-app.listen(PORT, () => {
-  console.log(`MCP HTTP Server listening on port ${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`MCP HTTP Server listening on ${HOST}:${PORT}`);
   console.log(`  NLS: http://localhost:${PORT}/mcp/nls`);
 });
