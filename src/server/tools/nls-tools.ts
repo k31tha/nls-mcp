@@ -78,7 +78,7 @@ export function registerNlsTools(server: McpServer): void {
         name: z.string().describe("The name of the NLS wiki page"),
       },
     },
-    ({ name }) => apiCall(`${NLS_API.v3}/WikiPageApi/WikiPages/${name}`),
+    ({ name }) => apiCall(`${NLS_API.v3}/WikiPageApi/WikiPages/${encodeURIComponent(name)}`),
   );
 
   server.registerTool(
@@ -109,7 +109,7 @@ export function registerNlsTools(server: McpServer): void {
         urlFriendlyName: z.string().describe("The URL-friendly name of the club"),
       },
     },
-    ({ urlFriendlyName }) => apiCall(`${NLS_API.v2}/ClubApi/ClubFullDetail/${urlFriendlyName}`),
+    ({ urlFriendlyName }) => apiCall(`${NLS_API.v2}/ClubApi/ClubFullDetail/${encodeURIComponent(urlFriendlyName)}`),
   );
 
   server.registerTool(
@@ -120,7 +120,7 @@ export function registerNlsTools(server: McpServer): void {
         guid: z.string().describe("The GUID of the club"),
       },
     },
-    ({ guid }) => apiCall(`${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${guid}`),
+    ({ guid }) => apiCall(`${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${encodeURIComponent(guid)}`),
   );
 
   server.registerTool(
