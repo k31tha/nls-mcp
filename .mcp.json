@@ -2,7 +2,10 @@
   "mcpServers": {
     "nls": {
       "type": "http",
-      "url": "http://localhost:3000/mcp/nls"
+      "url": "http://localhost:3000/mcp/nls",
+      "headers": {
+        "Authorization": "Bearer ${MCP_HTTP_TOKEN}"
+      }
     }
   }
 }

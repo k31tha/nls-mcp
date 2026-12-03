@@ -8,13 +8,17 @@
  *
  * Runs in stateless mode: each POST creates a fresh transport + server,
  * so no session state is kept between requests.
+ *
+ * Every request must send `Authorization: Bearer <MCP_HTTP_TOKEN>`; the server
+ * refuses to start without MCP_HTTP_TOKEN.
  */
 
 import "dotenv/config";
+import { timingSafeEqual } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
-import type { Request, Response } from "express";
+import type { NextFunction, Request, Response } from "express";
 import { registerNlsTools } from "./tools/nls-tools.js";
 import { registerLeagueScraperTools } from "./tools/league-scraper-tools.js";
 
@@ -26,14 +30,37 @@ export function createNlsServer(): McpServer {
 }
 
 /**
- * Wire up POST/GET/DELETE handlers for a given path and server factory.
+ * Express middleware that lets a request through only if it carries
+ * `Authorization: Bearer <token>`, compared in constant time.
+ */
+export function bearerAuth(token: string) {
+  const expected = Buffer.from(`Bearer ${token}`);
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const given = Buffer.from(req.headers.authorization ?? "");
+    if (given.length === expected.length && timingSafeEqual(given, expected)) {
+      next();
+      return;
+    }
+    res
+      .status(401)
+      .set("WWW-Authenticate", "Bearer")
+      .json({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized" }, id: null });
+  };
+}
+
+/**
+ * Wire up POST/GET/DELETE handlers for a given path and server factory,
+ * each behind the bearer token check.
  */
 function mountMcpEndpoint(
   app: ReturnType<typeof createMcpExpressApp>,
   path: string,
   createServer: () => McpServer,
+  token: string,
 ): void {
-  app.post(path, async (req: Request, res: Response) => {
+  const auth = bearerAuth(token);
+
+  app.post(path, auth, async (req: Request, res: Response) => {
     const server = createServer();
     try {
       const transport = new StreamableHTTPServerTransport({
@@ -57,7 +84,7 @@ function mountMcpEndpoint(
     }
   });
 
-  app.get(path, async (_req: Request, res: Response) => {
+  app.get(path, auth, async (_req: Request, res: Response) => {
     res.writeHead(405).end(
       JSON.stringify({
         jsonrpc: "2.0",
@@ -67,7 +94,7 @@ function mountMcpEndpoint(
     );
   });
 
-  app.delete(path, async (_req: Request, res: Response) => {
+  app.delete(path, auth, async (_req: Request, res: Response) => {
     res.writeHead(405).end(
       JSON.stringify({
         jsonrpc: "2.0",
@@ -80,13 +107,19 @@ function mountMcpEndpoint(
 
 // ── Bootstrap ────────────────────────────────────────────────
 
-// No auth on /mcp/nls, so stay on loopback unless MCP_HTTP_HOST opts out.
+const TOKEN = process.env.MCP_HTTP_TOKEN;
+if (!TOKEN) {
+  console.error("MCP_HTTP_TOKEN is required: set it in .env to the bearer token clients must send.");
+  process.exit(1);
+}
+
+// Stay on loopback unless MCP_HTTP_HOST opts out.
 // The same host must reach both calls: createMcpExpressApp only applies its
 // DNS rebinding protection, and listen only restricts the interface, for it.
 const HOST = process.env.MCP_HTTP_HOST ?? "127.0.0.1";
 const app = createMcpExpressApp({ host: HOST });
 
-mountMcpEndpoint(app, "/mcp/nls", createNlsServer);
+mountMcpEndpoint(app, "/mcp/nls", createNlsServer, TOKEN);
 
 const PORT = parseInt(process.env.PORT ?? "3000", 10);
 app.listen(PORT, HOST, () => {

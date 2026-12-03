@@ -5,6 +5,10 @@ import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js
 
 vi.mock("dotenv/config", () => ({}));
 
+// http.ts refuses to start without a token; importing it runs that check.
+const TOKEN = "test-token";
+process.env.MCP_HTTP_TOKEN = TOKEN;
+
 // Importing http.ts runs its bootstrap; stub the Express app so no port is bound.
 const mockApp = {
   post: vi.fn().mockReturnThis(),
@@ -73,10 +77,82 @@ describe("http server bootstrap", () => {
     expect(mockApp.listen).toHaveBeenCalledWith(3000, "127.0.0.1", expect.any(Function));
   });
 
+  it("guards every /mcp/nls method with the bearer token check", async () => {
+    await bootstrap();
+
+    for (const method of [mockApp.post, mockApp.get, mockApp.delete]) {
+      const [path, guard] = method.mock.calls[0];
+      expect(path).toBe("/mcp/nls");
+      const res = mockRes();
+      const next = vi.fn();
+      guard({ headers: {} }, res, next);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(next).not.toHaveBeenCalled();
+    }
+  });
+
+  it("exits without listening when MCP_HTTP_TOKEN is not set", async () => {
+    delete process.env.MCP_HTTP_TOKEN;
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((): never => {
+      throw new Error("process.exit called");
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(bootstrap()).rejects.toThrow("process.exit called");
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("MCP_HTTP_TOKEN"));
+      expect(mockApp.listen).not.toHaveBeenCalled();
+    } finally {
+      process.env.MCP_HTTP_TOKEN = TOKEN;
+      exitSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
   it("uses MCP_HTTP_HOST for both the app and the listener when set", async () => {
     await bootstrap("0.0.0.0");
 
     expect(createMcpExpressApp).toHaveBeenCalledWith({ host: "0.0.0.0" });
     expect(mockApp.listen).toHaveBeenCalledWith(3000, "0.0.0.0", expect.any(Function));
+  });
+});
+
+function mockRes() {
+  const res = { status: vi.fn(), set: vi.fn(), json: vi.fn() };
+  res.status.mockReturnValue(res);
+  res.set.mockReturnValue(res);
+  return res;
+}
+
+describe("bearerAuth", () => {
+  async function check(authorization: string | undefined) {
+    const { bearerAuth } = await import("./http.js");
+    const res = mockRes();
+    const next = vi.fn();
+    bearerAuth(TOKEN)({ headers: authorization === undefined ? {} : { authorization } } as never, res as never, next);
+    return { res, next };
+  }
+
+  it("passes a request with the right bearer token through", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const { res, next } = await check(`Bearer ${TOKEN}`);
+
+    expect(next).toHaveBeenCalledOnce();
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no Authorization header", undefined],
+    ["a wrong token", "Bearer wrong-token"],
+    ["a token of a different length", "Bearer x"],
+    ["the token without the Bearer scheme", TOKEN],
+  ])("rejects %s with 401 and a JSON-RPC error", async (_case, authorization) => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const { res, next } = await check(authorization);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(res.set).toHaveBeenCalledWith("WWW-Authenticate", "Bearer");
+    expect(res.json).toHaveBeenCalledWith({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized" }, id: null });
   });
 });
