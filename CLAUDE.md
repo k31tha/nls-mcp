@@ -50,6 +50,7 @@ Copy `.env.example` (or create `.env`) with:
 - `NLS_API_BASE_URL` — NLS REST API base URL
 - `WIKIPEDIA_API_URL` — Wikipedia API endpoint
 - `MCP_TRANSPORT` — `stdio` (default) or `http`
+- `MCP_HTTP_TOKEN` — required bearer token for the HTTP MCP server (`/mcp/nls`); the server won't start without it, and the Host, Web API and `.mcp.json` send it. Claude Code reads it from its own environment, not `.env`
 - `API_PORT` — port for Express API server (default 3001)
 
 ## Agents
