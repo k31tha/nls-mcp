@@ -72,12 +72,14 @@ Every HTTP mode needs `MCP_HTTP_TOKEN`: the server won't start without it, and c
 
 Scripted demo entry point. It:
 
-1. Creates a `MultiServerGateway` and registers one server named `nls` — over stdio by default, or HTTP when `--http` is passed or `MCP_TRANSPORT=http`. Over HTTP it sends `mcpHttpAuthHeaders()`.
+1. Creates a `MultiServerGateway` and registers one server named `nls` — over stdio by default, or HTTP when `--http` is passed or `MCP_TRANSPORT=http`. Over stdio it passes `env: stdioServerEnv()`; over HTTP it sends `mcpHttpAuthHeaders()`.
 2. Creates an `Agent`, calls `initialize()` to load tools, and prints the tool list and mode (LLM vs keyword fallback).
 3. Sends two hard-coded messages (`"What can you do?"`, `"List all active clubs in Non League Social"`) and prints the thinking line, each tool call and the answer.
 4. Calls `gateway.close()`.
 
 `serverPath(name, isTs?)` (exported) returns `pnpm exec tsx src/server/<name>.ts` when running from source, otherwise `node build/server/<name>.js`. `isTs` defaults to `import.meta.url.endsWith(".ts")`. The SDK starts the command with `cross-spawn`, which resolves pnpm's `.cmd` shim on Windows.
+
+`stdioServerEnv(source = process.env)` (exported) returns the NLS server's config variables that are set in `source`: `NLS_API_BASE_URL`, `WIKIPEDIA_API_URL`, `WIKIPEDIA_WIKI_URL` and `DEBUG`. The SDK starts a stdio server with only `getDefaultEnvironment()`, an OS allow-list (`PATH`, `APPDATA`, `USERPROFILE`, …), so without this the child would never see them. The Host has already loaded `.env`, so values come from `.env` or the shell (shell wins). Only these four are forwarded: secrets such as `ANTHROPIC_API_KEY` and `MCP_HTTP_TOKEN` stay in the Host. A new variable read by the NLS server must be added to `NLS_SERVER_ENV_VARS` in `app.ts`.
 
 <a id="agent"></a>
 ## Agent — `src/agent/agent.ts`
@@ -125,7 +127,7 @@ MCP requires one `Client` per server, so the gateway is split in two.
 
 | Method | Behaviour |
 |--------|-----------|
-| `connect(command, args)` | `StdioClientTransport` — spawns the server process |
+| `connect(command, args, env?)` | `StdioClientTransport` — spawns the server process with the SDK's OS allow-list plus `env` |
 | `connectHttp(url, headers?)` | `StreamableHTTPClientTransport`; `headers` are sent with every request (`requestInit.headers`) |
 | `listTools()` | Returns `ToolInfo { name, description?, inputSchema }[]` |
 | `callTool(name, args)` | Validates the raw result with the SDK's `CallToolResultSchema` (throws `ZodError` on mismatch), then joins all `text` content items with `\n`. Non-text content is dropped. |
@@ -135,7 +137,7 @@ MCP requires one `Client` per server, so the gateway is split in two.
 
 | Method | Behaviour |
 |--------|-----------|
-| `addServer({ name, command, args })` | Connects over stdio, lists tools and records `toolName → serverName` in `toolRoutes` |
+| `addServer({ name, command, args, env? })` | Connects over stdio (passing `env` to the process), lists tools and records `toolName → serverName` in `toolRoutes` |
 | `addHttpServer({ name, url, headers? })` | Same, over Streamable HTTP, sending `headers` with every request |
 | `listTools()` | Concatenates every server's tools (fetched live, not from the route map) |
 | `callTool(name, args)` | Routes by `toolRoutes`; throws `Unknown tool "<name>". Known tools: …` if unrouted |
@@ -152,7 +154,7 @@ Both entry points create an `McpServer({ name: "nls", version: "1.0.0" })` with 
 
 | File | Transport |
 |------|-----------|
-| `nls.ts` | stdio |
+| `nls.ts` | stdio; loads `.env` (`dotenv/config`) for standalone runs |
 | `http.ts` | Streamable HTTP on `MCP_HTTP_HOST:PORT` (default `127.0.0.1:3000`) |
 
 In `http.ts` the server is built by the exported `createNlsServer()`, which `http.test.ts` uses to check the registered tools.
@@ -483,7 +485,7 @@ Output defaults to `wiki-pyramid-check.csv` (`--output <file>` to change). Write
 
 ## Configuration
 
-Copy `.env.example` to `.env` (gitignored) and fill in `MCP_HTTP_TOKEN` and, for LLM mode, `ANTHROPIC_API_KEY`. The template leaves those two secrets empty and lists every other variable below commented out with its default. `.env` is loaded with `dotenv/config` by `http.ts`, the Web API, the Host and the CLI scripts. Two things don't see it: Claude Code, which reads `.mcp.json`, and the stdio server `nls.ts` (see known gaps).
+Copy `.env.example` to `.env` (gitignored) and fill in `MCP_HTTP_TOKEN` and, for LLM mode, `ANTHROPIC_API_KEY`. The template leaves those two secrets empty and lists every other variable below commented out with its default. `.env` is loaded with `dotenv/config` by `http.ts`, `nls.ts`, the Web API, the Host and the CLI scripts. When the Host spawns `nls.ts`, it also forwards the server's variables from its own environment (see [`stdioServerEnv`](#host)). Claude Code, which reads `.mcp.json`, doesn't read `.env`.
 
 | Variable | Used by | Default |
 |----------|---------|---------|
@@ -524,13 +526,14 @@ Leave `tsconfig.json` itself including the tests, so editors and the first pass 
 | `src/lib/nls/nls-yaml.test.ts` | `docs/NLS.yaml` defines every `#/components/schemas/…` it references (no dangling `$ref`) |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid`; response validation for the five schema-checked tools (wrong shape → `isError`, unknown fields returned unchanged and in order), using the real-response fixtures in `__fixtures__/`; `get_reference_data` on a 204 returns the explicit no-data result |
 | `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST`; `bearerAuth` accepts the right token and rejects a missing header, a wrong token, a different-length token and a token without `Bearer` (`401`, `WWW-Authenticate`, JSON-RPC error); every `/mcp/nls` method is guarded; startup exits without `MCP_HTTP_TOKEN` |
-| `src/client/gateway.test.ts` | `mcpHttpAuthHeaders`; `addHttpServer` passes `headers` to the transport (SDK client and transport mocked) |
-| `src/host/app.test.ts` | `serverPath`: `pnpm exec tsx` for TypeScript sources, `node` for builds (gateway and agent mocked, since `app.ts` runs `main()` on import) |
+| `src/client/gateway.test.ts` | `mcpHttpAuthHeaders`; `addHttpServer` passes `headers` and `addServer` passes `env` to their transports (SDK client and transports mocked) |
+| `src/host/app.test.ts` | `serverPath`: `pnpm exec tsx` for TypeScript sources, `node` for builds; `stdioServerEnv` forwards the four NLS variables and omits unset ones and secrets; `main` passes that `env` to `addServer` (gateway and agent mocked, since `app.ts` runs `main()` on import) |
+| `src/server/nls.test.ts` | Importing `nls.ts` loads `dotenv/config` (transport and tools mocked) |
 | `src/agent/agent.test.ts` | Keyword fallback: each routing rule, the "only call exposed tools" guard, and that the removed demo keywords no longer call a tool (fake gateway, `ANTHROPIC_API_KEY` unset) |
 | `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable); chat sessions: separate history per `sessionId`, reset of one session only, LRU eviction at 100 sessions, `400` without a valid `sessionId`; the MCP auth headers are passed to `addHttpServer` (Express and `Agent` mocked) |
 | `src/scripts/pyramid-wikipedia.test.ts`, `pyramid-wikipedia-clubs.test.ts` | Season-link resolution, section discovery, club matching, wrong-league selection |
 
-Not covered: the LLM path in `agent.ts`, most of `gateway.ts` (only the HTTP headers are tested), `nls.ts`, the request handling in `http.ts`, the `/api/tools` route, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, the main flows of `club-clone.ts` and `club-status.ts` (only GUID encoding and, for `cloneClub`, the existing-club path are tested), the Playwright scrapers and most smaller scripts.
+Not covered: the LLM path in `agent.ts`, most of `gateway.ts` (only the HTTP headers and stdio `env` are tested), `nls.ts` beyond loading `.env`, the request handling in `http.ts`, the `/api/tools` route, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, the main flows of `club-clone.ts` and `club-status.ts` (only GUID encoding and, for `cloneClub`, the existing-club path are tested), the Playwright scrapers and most smaller scripts.
 
 ## Troubleshooting
 
@@ -562,4 +565,4 @@ This has only been seen when the server and client were started from an automate
 
 Found while writing this document. Listed here rather than fixed.
 
-- **The stdio server ignores `.env` and most of the environment.** `nls.ts` doesn't import `dotenv/config`, and the SDK's `StdioClientTransport` starts it with only `getDefaultEnvironment()` (an OS allow-list: `PATH`, `APPDATA`, `USERPROFILE`, …) plus the `env` it is given, which the gateway never passes. So under `pnpm dev:host` (stdio) the NLS tools ignore `NLS_API_BASE_URL`, `WIKIPEDIA_API_URL`, `WIKIPEDIA_WIKI_URL` and `DEBUG`, whether they are set in `.env` or in the shell, and always use the defaults. HTTP mode is unaffected.
+- None currently open.
