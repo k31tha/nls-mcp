@@ -35,10 +35,12 @@ import { Agent } from "../agent/agent.js";
 const useHttp =
   process.argv.includes("--http") || process.env.MCP_TRANSPORT === "http";
 
-function serverPath(name: string): { command: string; args: string[] } {
-  const isTs = import.meta.url.endsWith(".ts");
+export function serverPath(
+  name: string,
+  isTs = import.meta.url.endsWith(".ts"),
+): { command: string; args: string[] } {
   return isTs
-    ? { command: "npx", args: ["tsx", `src/server/${name}.ts`] }
+    ? { command: "pnpm", args: ["exec", "tsx", `src/server/${name}.ts`] }
     : { command: "node", args: [`build/server/${name}.js`] };
 }
 
