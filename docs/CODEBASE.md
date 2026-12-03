@@ -209,6 +209,14 @@ In `http.ts` the server is built by the exported `createNlsServer()`, which `htt
 **Authentication.** Every `/mcp/nls` request must send `Authorization: Bearer <MCP_HTTP_TOKEN>`.
 - `http.ts` exits with code 1 at startup if `MCP_HTTP_TOKEN` is unset or empty, logging `MCP_HTTP_TOKEN is required: …`. There is no unauthenticated mode.
 - The exported `bearerAuth(token)` middleware guards `POST`, `GET` and `DELETE`. It compares the whole header against `Bearer <token>` with `timingSafeEqual` (after a length check). On a mismatch it returns `401` with `WWW-Authenticate: Bearer` and JSON-RPC `-32001 "Unauthorized"`, before any MCP handling.
+- With `DEBUG=1` or `DEBUG=true` (read per request), `bearerAuth` writes one line per request to stderr. The token value is never logged; a mismatch reports only the length of the token received, which shows up a truncated or empty value.
+
+  ```
+  [bearerAuth] POST /mcp/nls: accepted
+  [bearerAuth] POST /mcp/nls: rejected — no Authorization header
+  [bearerAuth] POST /mcp/nls: rejected — not a Bearer token
+  [bearerAuth] POST /mcp/nls: rejected — token mismatch (4 chars)
+  ```
 
 **Binding.** `scrape_league_clubs` loads any URL in a headless browser, so `http.ts` also listens on loopback only by default. One `HOST` value (`MCP_HTTP_HOST`, default `127.0.0.1`) is passed both to `createMcpExpressApp({ host })` and to `app.listen(PORT, HOST)`. Both need it:
 - the app adds the SDK's Host-header check against DNS rebinding only when the host is a loopback name;
@@ -545,7 +553,7 @@ Copy `.env.example` to `.env` (gitignored) and fill in `MCP_HTTP_TOKEN` and, for
 | `MCP_HTTP_HOST` | `src/server/http.ts` (bind address and DNS rebinding host) | `127.0.0.1` |
 | `MCP_HTTP_TOKEN` | `src/server/http.ts` (required bearer token); Host (HTTP mode), Web API and `.mcp.json` send it | none: the HTTP server won't start without it |
 | `API_PORT` | `src/api/server.ts` | `3001` |
-| `DEBUG` | `fetchJson` request logging (`1` or `true`) | off |
+| `DEBUG` | `1` or `true`: `fetchJson` request logging and `bearerAuth` token-check outcomes (`http.ts`), both on stderr | off |
 
 ## Testing
 
@@ -571,7 +579,7 @@ Leave `tsconfig.json` itself including the tests, so editors and the first pass 
 | `src/env-example.test.ts` | `.env.example` exists, lists every `process.env.X` read by non-test `src/` code (set or commented out), and leaves `ANTHROPIC_API_KEY` and `MCP_HTTP_TOKEN` empty |
 | `src/lib/nls/nls-yaml.test.ts` | `docs/NLS.yaml` defines every `#/components/schemas/…` it references (no dangling `$ref`) |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid`; response validation for the five schema-checked tools (wrong shape → `isError`, unknown fields returned unchanged and in order), using the real-response fixtures in `__fixtures__/`; `get_reference_data` on a 204 returns the explicit no-data result |
-| `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST`; `bearerAuth` accepts the right token and rejects a missing header, a wrong token, a different-length token and a token without `Bearer` (`401`, `WWW-Authenticate`, JSON-RPC error); every `/mcp/nls` method is guarded; startup exits without `MCP_HTTP_TOKEN` |
+| `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST`; `bearerAuth` accepts the right token and rejects a missing header, a wrong token, a different-length token and a token without `Bearer` (`401`, `WWW-Authenticate`, JSON-RPC error); every `/mcp/nls` method is guarded; startup exits without `MCP_HTTP_TOKEN`; with `DEBUG` on, each check outcome is logged, the token never appears, and nothing is logged with `DEBUG` off |
 | `src/client/gateway.test.ts` | `mcpHttpAuthHeaders`; `addHttpServer` passes `headers` and `addServer` passes `env` to their transports (SDK client and transports mocked) |
 | `src/host/app.test.ts` | `serverPath`: `pnpm exec tsx` for TypeScript sources, `node` for builds; `stdioServerEnv` forwards the four NLS variables and omits unset ones and secrets; `main` passes that `env` to `addServer` (gateway and agent mocked, since `app.ts` runs `main()` on import) |
 | `src/server/nls.test.ts` | Importing `nls.ts` loads `dotenv/config` (transport and tools mocked) |
@@ -586,7 +594,7 @@ Not covered: the LLM path in `agent.ts`, most of `gateway.ts` (only the HTTP hea
 ### HTTP MCP: server exits at startup, or clients get `401 Unauthorized`
 
 - **`MCP_HTTP_TOKEN is required` and exit code 1:** set `MCP_HTTP_TOKEN` in `.env` (copy `.env.example` if there is no `.env` yet). Any hard-to-guess value works, e.g. `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
-- **`401` from the Web API or Host:** they read the same `.env`, so check that it is the same token and was loaded (both import `dotenv/config`).
+- **`401` from the Web API or Host:** they read the same `.env`, so check that it is the same token and was loaded (both import `dotenv/config`). Start the server with `DEBUG=1` to see why each request was rejected: no header means the client has no token, and a mismatch shows the length it sent.
 - **Claude Code's `nls` server fails to connect:** `.mcp.json` sends `Bearer ${MCP_HTTP_TOKEN}` from Claude Code's own environment, which doesn't read `.env`. Set `MCP_HTTP_TOKEN` as a user environment variable to the same value and restart Claude Code.
 
 
