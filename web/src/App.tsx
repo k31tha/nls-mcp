@@ -18,6 +18,8 @@ export default function App() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  // Identifies this tab's conversation to the API, which keeps one per session.
+  const sessionId = useRef(crypto.randomUUID());
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -36,7 +38,7 @@ export default function App() {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message }),
+        body: JSON.stringify({ sessionId: sessionId.current, message }),
       });
       const data = await res.json();
       setMessages((prev) => [
@@ -70,7 +72,11 @@ export default function App() {
         </div>
         <button
           onClick={async () => {
-            await fetch("/api/chat/reset", { method: "POST" });
+            await fetch("/api/chat/reset", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ sessionId: sessionId.current }),
+            });
             setMessages([]);
           }}
           className="text-sm text-gray-500 hover:text-gray-700 border border-gray-300 rounded-lg px-3 py-1.5 transition-colors"

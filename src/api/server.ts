@@ -3,8 +3,12 @@
  *
  * Initializes the MCP Gateway + Agent on startup (HTTP transport),
  * then exposes:
- *   POST /api/chat   — send a user message, get an AgentResponse
- *   GET  /api/tools  — list available tools
+ *   POST /api/chat        — { sessionId, message }: send a user message, get an AgentResponse
+ *   POST /api/chat/reset  — { sessionId }: clear that session's conversation
+ *   GET  /api/tools       — list available tools
+ *
+ * Each sessionId (a UUID the browser generates) gets its own Agent, so
+ * conversations are not shared between browser sessions.
  *
  * Requires the MCP HTTP server running (`pnpm dev:server:http`).
  */
@@ -44,14 +48,39 @@ try {
 
 // ── Routes ──────────────────────────────────────────────────
 
-const ChatRequestSchema = z.object({ message: z.string().min(1) });
+const SessionSchema = z.object({ sessionId: z.string().uuid() });
+const ChatRequestSchema = SessionSchema.extend({ message: z.string().min(1) });
+
+// One Agent (and so one conversation history) per session. Bounded: when the limit is
+// reached, the least recently used session is dropped. Map order is kept as use order.
+const MAX_SESSIONS = 100;
+const sessions = new Map<string, Promise<Agent>>();
+
+function getSessionAgent(sessionId: string): Promise<Agent> {
+  let session = sessions.get(sessionId);
+  if (session) {
+    sessions.delete(sessionId);
+  } else {
+    if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value!);
+    const created = new Agent(gateway);
+    session = created.initialize().then(() => created);
+    session.catch(() => sessions.delete(sessionId));
+  }
+  sessions.set(sessionId, session);
+  return session;
+}
 
 app.get("/api/tools", (_req, res) => {
   res.json(agent.availableTools);
 });
 
-app.post("/api/chat/reset", (_req, res) => {
-  agent.clearHistory();
+app.post("/api/chat/reset", (req, res) => {
+  const parsed = SessionSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? "Invalid request" });
+    return;
+  }
+  sessions.delete(parsed.data.sessionId);
   res.json({ ok: true });
 });
 
@@ -62,7 +91,8 @@ app.post("/api/chat", async (req, res) => {
     return;
   }
   try {
-    const response = await agent.processMessage(parsed.data.message);
+    const sessionAgent = await getSessionAgent(parsed.data.sessionId);
+    const response = await sessionAgent.processMessage(parsed.data.message);
     res.json(response);
   } catch (error) {
     console.error("[API] Error processing message:", error);
