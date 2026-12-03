@@ -467,7 +467,13 @@ Output defaults to `wiki-pyramid-check.csv` (`--output <file>` to change). Write
 
 Vitest; test files sit next to their source (`foo.ts` → `foo.test.ts`). `pnpm test` runs everything; `pnpm vitest run <file>` runs one file.
 
-`tsc` also compiles the test files into `build/`. `vitest.config.ts` adds `build/**` to Vitest's default `exclude`, so only the `src/` tests run, even after `pnpm build`. Keep that entry if you change the config: without it every test runs twice, and the extra load pushes `src/server/http.test.ts` (which cold-loads Playwright and the MCP SDK) past Vitest's 5s timeout.
+**Type checking and build output.** Vitest doesn't type-check, so `pnpm build` does it. The build runs `tsc --noEmit && tsc -p tsconfig.build.json`:
+- the first pass type-checks everything in `src/`, tests included, against `tsconfig.json`, so a type error in a test fails the build;
+- the second pass emits to `build/` using `tsconfig.build.json`, which extends `tsconfig.json` but excludes `src/**/*.test.ts`, so no test files are compiled.
+
+Leave `tsconfig.json` itself including the tests, so editors and the first pass keep checking them. `tsc` doesn't delete old output, so a checkout built before #40 keeps stale `build/**/*.test.js` until `build/` is deleted.
+
+`vitest.config.ts` also adds `build/**` to Vitest's default `exclude`, which guards against compiled or stale test copies being collected. Keep that entry: without it, any compiled tests in `build/` run a second time, and the extra load pushes `src/server/http.test.ts` (which cold-loads Playwright and the MCP SDK) past Vitest's 5s timeout.
 
 | Test file | Covers |
 |-----------|--------|
@@ -511,5 +517,4 @@ Found while writing this document. Listed here rather than fixed.
 
 - **No authentication on `/mcp/nls`.** It is bound to loopback by default (#28), so anyone with local access, or with network access when `MCP_HTTP_HOST` is widened, can call every tool. That includes `scrape_league_clubs` and the NLS write tools `clone_club` and `set_club_inactive`.
 - **Unvalidated tool responses.** `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail` and `club_detail_by_guid` pass no Zod schema, despite the convention that every external response is validated.
-- **Test files in the build output.** `tsconfig.json` includes all of `src/`, so `build/` ships compiled `*.test.js` files. Vitest ignores them (see [Testing](#testing)), but they are dead weight in the build.
 - **Shared chat history.** The Web API keeps one `Agent`, so every browser session shares one conversation.
