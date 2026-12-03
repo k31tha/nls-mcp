@@ -1,0 +1,26 @@
+[
+  {
+    "Initial": "F",
+    "ClubCount": 1,
+    "Clubs": [
+      {
+        "ClubID": 2113,
+        "ClubName": "FC Halifax Town",
+        "ClubAddress": "Shay Syke, Halifax, West Yorkshire, HX1 2YS",
+        "ContactEmailAddr": null,
+        "MainWebsite": "http://fchalifaxtown.com",
+        "LongLat": null,
+        "Source": "skrill",
+        "ClubPostcode": null,
+        "UrlFriendlyName": "fc-halifax-town",
+        "PyramidId": "1112",
+        "Nicknames": "The Shaymen",
+        "Active": true,
+        "ClubGuid": "00a164df-79d3-4203-b4cf-2ba76a472a12",
+        "MinorClub": false,
+        "DisableAutoUpdate": null,
+        "StatusTypeId": 1
+      }
+    ]
+  }
+]

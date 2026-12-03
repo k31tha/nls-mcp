@@ -1,0 +1,56 @@
+{
+  "ClubSocialLinks": [
+    {
+      "ClubSocialID": 2319,
+      "SocialMedia_SocialMediaID": 2,
+      "SocialURL": "www.twitter.com/FCHTOnline",
+      "OwnerType": "O",
+      "Active": true,
+      "Club_ClubID": 2113,
+      "ClubGuid": null,
+      "SocialName": "twitter"
+    },
+    {
+      "ClubSocialID": 2926,
+      "SocialMedia_SocialMediaID": 10,
+      "SocialURL": "https://en.wikipedia.org/wiki/FC_Halifax_Town",
+      "OwnerType": "O",
+      "Active": true,
+      "Club_ClubID": 2113,
+      "ClubGuid": null,
+      "SocialName": "wikipedia"
+    }
+  ],
+  "ClubAssets": [
+    {
+      "ClubAssetID": 649,
+      "AssetName": "ClubBadge",
+      "AssetType": "O",
+      "AssetData": "FCHalifaxTownLogo.png",
+      "Club_ClubID": 2113,
+      "ClubAssetGuid": "a9e1ad26-db99-4ffe-8622-81cee858422a",
+      "Active": true,
+      "ClubGuid": "00000000-0000-0000-0000-000000000000",
+      "AssetContent": null
+    }
+  ],
+  "ClubLogoExists": true,
+  "ClubLogo": "FCHalifaxTownLogo.png",
+  "ClubWikiLink": "https://en.wikipedia.org/wiki/FC_Halifax_Town",
+  "ClubID": 2113,
+  "ClubName": "FC Halifax Town",
+  "ClubAddress": "Shay Syke, Halifax, West Yorkshire, HX1 2YS",
+  "ContactEmailAddr": null,
+  "MainWebsite": "http://fchalifaxtown.com",
+  "LongLat": null,
+  "Source": "skrill",
+  "ClubPostcode": null,
+  "UrlFriendlyName": "fc-halifax-town",
+  "PyramidId": "1112",
+  "Nicknames": "The Shaymen",
+  "Active": true,
+  "ClubGuid": "00a164df-79d3-4203-b4cf-2ba76a472a12",
+  "MinorClub": false,
+  "DisableAutoUpdate": null,
+  "StatusTypeId": 1
+}

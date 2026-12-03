@@ -101,7 +101,13 @@ paths:
             type: string
       responses:
         "200":
-          description: List of clubs
+          description: Matching clubs, grouped by the initial of the club name. An empty array when nothing matches.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ClubSearchGroup"
   /api/v2/ClubApi/ClubList:
     get:
       summary: Get full club list
@@ -130,6 +136,22 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ClubFullEntity"
+  /api/v2/ClubApi/ClubFullDetail/{urlFriendlyName}:
+    get:
+      summary: Get club full detail by URL-friendly name
+      parameters:
+        - name: urlFriendlyName
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Club detail (same shape as ClubFullDetailByGuid)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClubFullDetails"
   /api/v2/ClubApi/ClubFullDetailByGuid/{guid}:
     get:
       summary: Get club full detail by GUID
@@ -343,6 +365,22 @@ paths:
       responses:
         "200":
           description: Created
+  /api/v2/ReferenceDataApi/ReferenceData/:
+    get:
+      summary: Get reference data
+      description: Observed on 2026-12-03 to answer 204 No Content with an empty body, so the payload shape is unknown.
+      responses:
+        "200":
+          description: Reference data (shape not documented)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                  - type: array
+                    items: {}
+        "204":
+          description: No content
   /api/v3/WikiPageApi/WikiPages/{name}:
     get:
       summary: Get wiki page by name (v3)
@@ -533,6 +571,62 @@ components:
           type: string
         ClubWikiLeagueSection:
           type: string
+    ClubSearchGroup:
+      type: object
+      required: [Initial, ClubCount, Clubs]
+      properties:
+        Initial:
+          type: string
+        ClubCount:
+          type: integer
+        Clubs:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClubEntity"
+    ClubAssetEntity:
+      type: object
+      properties:
+        ClubAssetID:
+          type: integer
+        AssetName:
+          type: string
+        AssetType:
+          type: string
+        AssetData:
+          type: string
+        Club_ClubID:
+          type: integer
+        ClubAssetGuid:
+          type: string
+        Active:
+          type: boolean
+        ClubGuid:
+          type: string
+        AssetContent:
+          type: string
+          nullable: true
+    ClubFullDetails:
+      allOf:
+        - $ref: "#/components/schemas/ClubEntity"
+        - type: object
+          required: [ClubID, ClubName, ClubGuid]
+          properties:
+            ClubSocialLinks:
+              type: array
+              items:
+                $ref: "#/components/schemas/ClubSocialApiEntity"
+            ClubAssets:
+              type: array
+              items:
+                $ref: "#/components/schemas/ClubAssetEntity"
+            ClubLogoExists:
+              type: boolean
+            ClubLogo:
+              type: string
+              nullable: true
+            ClubWikiLink:
+              type: string
+              nullable: true
     WikiPageApiEntity:
       type: object
       properties:
@@ -540,8 +634,12 @@ components:
           type: integer
         WikiPageName:
           type: string
+        WikiContent:
+          type: string
+          description: Page content (HTML) as returned by GET WikiPages/{name}. Read-only.
         WikiContentBase64:
           type: string
+          description: Base64-encoded page content, sent when adding or updating a page. Not returned by GET.
         CreatedDate:
           type: string
           format: date-time

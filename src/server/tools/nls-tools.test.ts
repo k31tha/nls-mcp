@@ -2,7 +2,13 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { readFileSync } from "node:fs";
 import { registerNlsTools } from "./nls-tools.js";
+
+/** Trimmed real responses captured from the live NLS API (see __fixtures__). */
+function fixture(name: string): unknown {
+  return JSON.parse(readFileSync(new URL(`./__fixtures__/${name}.json`, import.meta.url), "utf8"));
+}
 
 async function buildClient(): Promise<Client> {
   const server = new McpServer({ name: "test-nls", version: "1.0.0" });
@@ -22,7 +28,7 @@ describe("club_detail", () => {
   });
 
   it("returns raw JSON on a successful API response", async () => {
-    const fakeClub = { ClubGuid: "abc-123", ClubName: "Test FC" };
+    const fakeClub = fixture("club_detail");
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -134,7 +140,7 @@ describe("get_wiki_page", () => {
   });
 
   it("returns raw JSON on a successful API response", async () => {
-    const fakePage = { name: "test-fc", content: "Test FC wiki content" };
+    const fakePage = fixture("get_wiki_page");
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -190,7 +196,7 @@ describe("club_search", () => {
   });
 
   it("returns raw JSON on a successful API response", async () => {
-    const fakeResults = [{ ClubGuid: "abc-123", ClubName: "Test FC" }];
+    const fakeResults = fixture("club_search");
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -246,6 +252,7 @@ describe("get_reference_data", () => {
   });
 
   it("returns raw JSON on a successful API response", async () => {
+    // No fixture: the live endpoint answers 204 No Content, so this shape is synthetic.
     const fakeData = [{ id: 1, name: "Some Reference" }];
     vi.stubGlobal(
       "fetch",
@@ -376,7 +383,7 @@ describe("club_detail_by_guid", () => {
   });
 
   it("returns raw JSON on a successful API response", async () => {
-    const fakeClub = { ClubGuid: "abc-123", ClubName: "Test FC" };
+    const fakeClub = fixture("club_detail_by_guid");
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -447,5 +454,63 @@ describe("path segment encoding", () => {
 
     const url = fetchMock.mock.calls[0][0] as string;
     expect(url.endsWith(expectedPath)).toBe(true);
+  });
+});
+
+describe("response validation", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function without(obj: Record<string, unknown>, key: string): Record<string, unknown> {
+    const copy = { ...obj };
+    delete copy[key];
+    return copy;
+  }
+
+  function searchMissingClubId(): unknown {
+    const groups = structuredClone(fixture("club_search")) as Array<{ Clubs: Array<Record<string, unknown>> }>;
+    delete groups[0].Clubs[0].ClubID;
+    return groups;
+  }
+
+  async function callWith(tool: string, args: Record<string, unknown>, body: unknown) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => body }));
+    const client = await buildClient();
+    const result = await client.callTool({ name: tool, arguments: args });
+    return { isError: result.isError, text: (result.content as Array<{ text: string }>)[0].text };
+  }
+
+  it.each<[string, Record<string, unknown>, () => unknown]>([
+    ["get_wiki_page", { name: "FC_Halifax_Town" }, () => without(fixture("get_wiki_page") as Record<string, unknown>, "WikiPageName")],
+    ["get_reference_data", {}, () => "<html>Server Error</html>"],
+    ["club_search", { term: "Halifax" }, searchMissingClubId],
+    // The flat club array that club-clone.ts expects is not what ClubSearch returns.
+    ["club_search", { term: "Halifax" }, () => [{ ClubID: 2113, ClubGuid: "x", ClubName: "FC Halifax Town" }]],
+    ["club_detail", { urlFriendlyName: "fc-halifax-town" }, () => without(fixture("club_detail") as Record<string, unknown>, "ClubGuid")],
+    ["club_detail_by_guid", { guid: "00a164df-79d3-4203-b4cf-2ba76a472a12" }, () => without(fixture("club_detail_by_guid") as Record<string, unknown>, "ClubName")],
+  ])("%s rejects a response of the wrong shape", async (tool, args, body) => {
+    const { isError, text } = await callWith(tool, args, body());
+
+    expect(isError).toBe(true);
+    expect(text).toContain("failed validation");
+  });
+
+  it.each<[string, Record<string, unknown>, () => unknown]>([
+    ["get_wiki_page", { name: "FC_Halifax_Town" }, () => ({ Unexpected: 1, ...(fixture("get_wiki_page") as object) })],
+    ["get_reference_data", {}, () => ({ Unexpected: 1, Lookups: [{ id: 1 }] })],
+    ["club_search", { term: "Halifax" }, () => {
+      const groups = structuredClone(fixture("club_search")) as Array<{ Clubs: Array<Record<string, unknown>> }>;
+      groups[0].Clubs[0] = { Unexpected: 1, ...groups[0].Clubs[0] };
+      return groups;
+    }],
+    ["club_detail", { urlFriendlyName: "fc-halifax-town" }, () => ({ Unexpected: 1, ...(fixture("club_detail") as object) })],
+    ["club_detail_by_guid", { guid: "00a164df-79d3-4203-b4cf-2ba76a472a12" }, () => ({ Unexpected: 1, ...(fixture("club_detail_by_guid") as object) })],
+  ])("%s returns unknown fields unchanged, in the API's key order", async (tool, args, body) => {
+    const response = body();
+    const { isError, text } = await callWith(tool, args, response);
+
+    expect(isError).toBeFalsy();
+    expect(text).toBe(JSON.stringify(response));
   });
 });
