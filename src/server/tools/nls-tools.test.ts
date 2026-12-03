@@ -303,6 +303,34 @@ describe("get_reference_data", () => {
   });
 });
 
+describe("get_reference_data — 204 No Content", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // What the live endpoint returns today: 204 with an empty body.
+  it("reports that the API returned no reference data, without an error", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+          ok: true,
+          status: 204,
+          statusText: "No Content",
+          json: async () => {
+            throw new SyntaxError("Unexpected end of JSON input");
+          },
+        }),
+    );
+
+    const client = await buildClient();
+    const result = await client.callTool({ name: "get_reference_data", arguments: {} });
+
+    expect(result.isError).toBeFalsy();
+    const text = ((result.content as Array<{ type: string; text: string }>)[0]).text;
+    expect(JSON.parse(text)).toEqual({ referenceData: null, note: "The NLS API returned 204 No Content: no reference data is available." });
+  });
+});
+
 describe("search_pyramids", () => {
   beforeEach(() => {
     vi.restoreAllMocks();

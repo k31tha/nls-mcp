@@ -10,6 +10,32 @@ beforeEach(() => {
 });
 
 describe("fetchJson — success", () => {
+  it("returns null for 204 No Content without parsing the empty body", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      status: 204,
+      statusText: "No Content",
+      json: async () => {
+        throw new SyntaxError("Unexpected end of JSON input");
+      },
+    }));
+
+    expect(await fetchJson("https://example.com/api")).toBeNull();
+  });
+
+  it("passes null for 204 No Content through the schema", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      status: 204,
+      statusText: "No Content",
+      json: async () => {
+        throw new SyntaxError("Unexpected end of JSON input");
+      },
+    }));
+
+    await expect(fetchJson("https://example.com/api", undefined, z.object({ id: z.number() }))).rejects.toThrow(z.ZodError);
+  });
+
   it("returns raw JSON when no schema is provided", async () => {
     const data = { id: 1, name: "Test" };
     vi.stubGlobal("fetch", mockFetch(true, data));
