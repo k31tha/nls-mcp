@@ -35,6 +35,22 @@ import { Agent } from "../agent/agent.js";
 const useHttp =
   process.argv.includes("--http") || process.env.MCP_TRANSPORT === "http";
 
+/** Variables the NLS server reads. Only these are passed on, so secrets stay in the Host. */
+const NLS_SERVER_ENV_VARS = ["NLS_API_BASE_URL", "WIKIPEDIA_API_URL", "WIKIPEDIA_WIKI_URL", "DEBUG"] as const;
+
+/**
+ * The NLS server's config from the Host's environment (shell and .env), for the stdio
+ * server process, which otherwise only gets the SDK's OS allow-list.
+ */
+export function stdioServerEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const name of NLS_SERVER_ENV_VARS) {
+    const value = source[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
 export function serverPath(
   name: string,
   isTs = import.meta.url.endsWith(".ts"),
@@ -68,7 +84,7 @@ async function main() {
     console.log("[Host] NLS server connected (HTTP).");
   } else {
     const nls = serverPath("nls");
-    await gateway.addServer({ name: "nls", ...nls });
+    await gateway.addServer({ name: "nls", ...nls, env: stdioServerEnv() });
     console.log("[Host] NLS server connected.");
   }
 

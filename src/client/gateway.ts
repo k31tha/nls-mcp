@@ -46,8 +46,8 @@ export class McpGateway {
   /**
    * Connect to an MCP server by spawning it as a child process.
    */
-  async connect(command: string, args: string[]): Promise<void> {
-    this.transport = new StdioClientTransport({ command, args });
+  async connect(command: string, args: string[], env?: Record<string, string>): Promise<void> {
+    this.transport = new StdioClientTransport({ command, args, env });
     await this.client.connect(this.transport);
   }
 
@@ -102,6 +102,11 @@ export interface ServerConfig {
   name: string;
   command: string;
   args: string[];
+  /**
+   * Extra environment for the server process. The SDK otherwise passes only an OS
+   * allow-list (PATH, APPDATA, …), not the parent's environment.
+   */
+  env?: Record<string, string>;
 }
 
 export interface HttpServerConfig {
@@ -138,7 +143,7 @@ export class MultiServerGateway {
    */
   async addServer(config: ServerConfig): Promise<ToolInfo[]> {
     const gw = new McpGateway();
-    await gw.connect(config.command, config.args);
+    await gw.connect(config.command, config.args, config.env);
     this.gateways.set(config.name, gw);
 
     const tools = await gw.listTools();
