@@ -109,6 +109,6 @@ pnpm pyramid-wikipedia-clubs -- --fix-wrong-league --bulk # reassign without pro
 
 - ES modules throughout (`"type": "module"` in package.json); use `.js` extensions in imports even for `.ts` source files.
 - TypeScript strict mode; `tsconfig.json` targets ES2022 with `module: Node16`.
-- Zod is used for all external data validation (API responses, tool inputs). New tools should define input schemas with `z.object(...)` and validate responses before returning.
-- The `@modelcontextprotocol/sdk` `Server` class registers tools via `server.tool(name, schema, handler)`. Each handler returns `{ content: [{ type: "text", text: "..." }] }`.
+- Zod is used for all external data validation (API responses, tool inputs). New tools define their input schema with Zod (as a raw shape, see the next point) and validate responses before returning.
+- Tools are registered on the SDK's `McpServer` via `server.registerTool(name, { description, inputSchema }, handler)`, where `inputSchema` is a Zod raw shape (an object of Zod fields, not `z.object(...)`). Each handler returns `{ content: [{ type: "text", text: "..." }] }`, adding `isError: true` on failure.
 - Transport is selected at runtime: stdio servers are spawned as child processes via `tsx`; HTTP servers use `StreamableHTTPServerTransport` from the MCP SDK.

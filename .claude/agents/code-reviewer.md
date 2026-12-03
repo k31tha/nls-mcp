@@ -16,8 +16,8 @@ Review **recently written or modified code** — not the entire codebase. Focus 
 
 - **ES modules throughout**: `"type": "module"` in package.json. All imports use `.js` extensions even for `.ts` source files.
 - **TypeScript strict mode**: `tsconfig.json` targets ES2022 with `module: Node16`. Flag any `any` types, missing return types, or implicit coercions.
-- **Zod validation**: All external data (API responses, tool inputs) must be validated with Zod. New MCP tools must define input schemas with `z.object(...)` and validate responses before returning.
-- **MCP tool pattern**: Tools are registered via `server.tool(name, schema, handler)`. Handlers return `{ content: [{ type: "text", text: "..." }] }`. Check this shape is correct.
+- **Zod validation**: All external data (API responses, tool inputs) must be validated with Zod. New MCP tools must define their `inputSchema` as a Zod raw shape (an object of Zod fields, e.g. `{ guid: z.string().describe("...") }`, not `z.object(...)`) and validate responses before returning.
+- **MCP tool pattern**: Tools are registered on `McpServer` via `server.registerTool(name, { description, inputSchema }, handler)`. Handlers return `{ content: [{ type: "text", text: "..." }] }`, with `isError: true` on failure (`apiCall` does this automatically). Check this shape is correct; flag any use of the older `server.tool(...)` overloads.
 - **No npm/npx**: Package management is `pnpm` only.
 - **Fetch helpers**: Use typed fetch helpers from `src/lib/generic/fetch-json.ts` and `api-call.ts` rather than raw `fetch`.
 - **NLS API contract**: Cross-reference `docs/NLS.yaml` for field names, types, and endpoint shapes when reviewing tools or lib code.
