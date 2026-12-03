@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc --noEmit && tsc -p tsconfig.build.json",
     "start:server": "node build/server/nls.js",
     "start:host": "node build/host/app.js",
     "dev:server": "tsx src/server/nls.ts",
