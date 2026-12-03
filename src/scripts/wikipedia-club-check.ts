@@ -2,7 +2,7 @@ import "dotenv/config";
 import { writeFileSync } from "fs";
 import { createInterface } from "readline";
 import { fetchJson } from "../lib/generic/fetch-json.js";
-import { NLS_API } from "../lib/nls/config.js";
+import { NLS_API, clubDetailByGuidUrl } from "../lib/nls/config.js";
 import { cloneClub } from "../lib/nls/club-clone.js";
 import { setClubInactive } from "../lib/nls/club-status.js";
 import { fetchWikipediaPageHtml, fetchWikipediaPageHtmlByUrl, extractWikipediaSection, extractClubLeagueFromWikiPage } from "../lib/nls/wikipedia.js";
@@ -425,7 +425,7 @@ async function main() {
   console.log(`Fetching wiki links for ${unassignedGuids.length} unassigned clubs...`);
   for (const guid of unassignedGuids) {
     try {
-      const detail = await fetchJson(`${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${guid}`, undefined, ClubDetailSchema);
+      const detail = await fetchJson(clubDetailByGuidUrl(guid), undefined, ClubDetailSchema);
       const wikiUrl = activeWikiUrl(detail);
       if (wikiUrl) guidToWikiUrl.set(guid, wikiUrl);
       process.stdout.write(".");
@@ -728,7 +728,7 @@ async function main() {
 
         try {
           const detail = await fetchJson(
-            `${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${guid}`,
+            clubDetailByGuidUrl(guid),
             undefined,
             ClubIdSchema,
           );
