@@ -105,7 +105,7 @@ flowchart LR
 | Claude Code → `/mcp/nls` | Same bearer token | `.mcp.json` header, `${MCP_HTTP_TOKEN}` from Claude Code's environment (not `.env`) | Same |
 | Host (stdio) → `nls.ts` | None: a child process over stdin/stdout | `stdioServerEnv()` forwards config only; secrets stay in the Host | — |
 | Agent (in the Web API or Host) → Anthropic API | `x-api-key: <ANTHROPIC_API_KEY>` | The Anthropic SDK reads `ANTHROPIC_API_KEY`; unset means keyword fallback and no call | Anthropic |
-| MCP server or CLI scripts → NLS REST API | None. `fetchJson` sends only `Accept` and `Content-Type`, including on the write endpoints (`AddClub`, `EditClub`, `AddClubSocial`) | — | — (see known gaps) |
+| MCP server or CLI scripts → NLS REST API | None. `fetchJson` sends only `Accept` and `Content-Type`, including on the write endpoints (`AddClub`, `EditClub`, `AddClubSocial`) | — | — (see known gaps and [`NLS-API-AUTH.md`](NLS-API-AUTH.md)) |
 | MCP server → Wikipedia | None; article HTML fetches send a browser `User-Agent` | `wikipedia.ts` | — |
 | MCP server → league websites | None (headless Chromium) | `league-scraper-tools.ts` | — |
 
@@ -619,4 +619,4 @@ This has only been seen when the server and client were started from an automate
 
 Found while writing this document. Listed here rather than fixed.
 
-- **NLS REST API calls carry no credentials.** `fetchJson` sends only `Accept` and `Content-Type`, and that includes the write endpoints (`v2/ClubApi/AddClub`, `EditClub`, `AddClubSocial`). So whoever can reach the API can change club data, and there is nowhere to configure a credential if the API starts requiring one. Whether the upstream API is meant to be open needs confirming with its owners.
+- **NLS REST API calls carry no credentials.** `fetchJson` sends only `Accept` and `Content-Type`, and that includes the write endpoints (`v2/ClubApi/AddClub`, `EditClub`, `AddClubSocial`). So whoever can reach the API can change club data, and there is nowhere to configure a credential if the API starts requiring one. Whether the upstream API is meant to be open needs confirming with its owners. [`NLS-API-AUTH.md`](NLS-API-AUTH.md) proposes a fix: a machine-to-machine API key per client, required by the NLS API on its write endpoints and sent by this repo on NLS requests only.
