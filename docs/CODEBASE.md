@@ -100,7 +100,7 @@ interface AgentResponse {
 **LLM mode** (`ANTHROPIC_API_KEY` present):
 
 - MCP tool schemas are mapped 1:1 to Anthropic tools (`name`, `description`, `input_schema` = the MCP `inputSchema`).
-- The user message is appended to `conversationHistory`, which persists across calls until `clearHistory()` — so the web chat is multi-turn.
+- The user message is appended to `conversationHistory`, which persists across calls until `clearHistory()`. History belongs to the `Agent` instance, so the web chat is multi-turn per session: the Web API keeps one `Agent` per `sessionId` (see [Web API](#web-api)), and resets a session by dropping its `Agent` rather than calling `clearHistory()`.
 - Calls `messages.create` (model `claude-sonnet-5-5`, `max_tokens: 1024`) and loops while `stop_reason === "tool_use"`: each `tool_use` block is executed through `gateway.callTool`, errors are caught and returned to the model as `"Error: …"` text, and the `tool_result` blocks are sent back as a user turn.
 - The final text blocks are joined into `answer`.
 
@@ -208,15 +208,17 @@ The exported helpers `scrapeClubs(pageUrl, selector, attribute)` and `scrapeNati
 <a id="web-api"></a>
 ## Web API — `src/api/server.ts`
 
-Express app with `cors()` and `express.json()`. On startup it connects a `MultiServerGateway` to `${MCP_HTTP_BASE_URL ?? "http://localhost:3000"}/mcp/nls` and initialises one shared `Agent`; if that fails it logs and exits with code 1 (so the MCP HTTP server must already be running).
+Express app with `cors()` and `express.json()`. On startup it connects a `MultiServerGateway` to `${MCP_HTTP_BASE_URL ?? "http://localhost:3000"}/mcp/nls` and initialises a startup `Agent`, which serves `/api/tools`; if that fails it logs and exits with code 1 (so the MCP HTTP server must already be running).
 
 | Route | Body | Response |
 |-------|------|----------|
 | `GET /api/tools` | — | `ToolInfo[]` |
-| `POST /api/chat` | `{ message: string }` (min length 1, Zod-validated) | `AgentResponse`; `400 { error }` on invalid body; `500 { error: "Failed to process message" }` on agent failure |
-| `POST /api/chat/reset` | — | `{ ok: true }` after `agent.clearHistory()` |
+| `POST /api/chat` | `{ sessionId: string (UUID), message: string }` (message min length 1, Zod-validated) | `AgentResponse`; `400 { error }` on invalid body, including a missing or non-UUID `sessionId`; `500 { error: "Failed to process message" }` on agent failure |
+| `POST /api/chat/reset` | `{ sessionId: string (UUID) }` | `{ ok: true }` after dropping that session's `Agent`; `400 { error }` on invalid body |
 
-Listens on `API_PORT` (default 3001). There is one `Agent`, so conversation history is shared by every client of the server.
+Listens on `API_PORT` (default 3001).
+
+**Sessions.** Each `sessionId` gets its own `Agent`, and so its own conversation history, created and initialised on the first `/api/chat` for that ID. All sessions share the one `MultiServerGateway`. The map holds at most 100 sessions (`MAX_SESSIONS`); when it is full, the least recently used session is dropped and that client's next message starts a new conversation. Sessions live in memory only, so a restart clears them all.
 
 <a id="web-frontend"></a>
 ## Web frontend — `web/`
@@ -225,7 +227,7 @@ A pnpm workspace package, `mcp-chat-web` (React 19, Vite 7, Tailwind 4). `pnpm-w
 
 `web/package.json` must list `vite` itself, not just the Vite plugins. The root has a `vite` command (it comes with `vitest`), but `web/vite.config.ts` can't import packages from the root, so without its own `vite` the dev server fails with `Cannot find package 'vite'`. `vite` is pinned to `^7`, the newest major version `@vitejs/plugin-react` 4.x supports.
 
-`vite.config.ts` proxies `/api` to `http://localhost:3001`. `App.tsx` keeps a `ChatMessage[]` list, posts each input to `/api/chat`, and renders the assistant's `answer` together with its `thinking` and `toolCalls`.
+`vite.config.ts` proxies `/api` to `http://localhost:3001`. `App.tsx` generates a `sessionId` per tab with `crypto.randomUUID()`, keeps a `ChatMessage[]` list, posts each input with the `sessionId` to `/api/chat`, sends the same `sessionId` to `/api/chat/reset` on "New Chat", and renders the assistant's `answer` together with its `thinking` and `toolCalls`.
 
 ---
 
@@ -511,10 +513,10 @@ Leave `tsconfig.json` itself including the tests, so editors and the first pass 
 | `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST` |
 | `src/host/app.test.ts` | `serverPath`: `pnpm exec tsx` for TypeScript sources, `node` for builds (gateway and agent mocked, since `app.ts` runs `main()` on import) |
 | `src/agent/agent.test.ts` | Keyword fallback: each routing rule, the "only call exposed tools" guard, and that the removed demo keywords no longer call a tool (fake gateway, `ANTHROPIC_API_KEY` unset) |
-| `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable) |
+| `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable); chat sessions: separate history per `sessionId`, reset of one session only, LRU eviction at 100 sessions, `400` without a valid `sessionId` (Express and `Agent` mocked) |
 | `src/scripts/pyramid-wikipedia.test.ts`, `pyramid-wikipedia-clubs.test.ts` | Season-link resolution, section discovery, club matching, wrong-league selection |
 
-Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, the main flows of `club-clone.ts` and `club-status.ts` (only GUID encoding and, for `cloneClub`, the existing-club path are tested), the Playwright scrapers and most smaller scripts.
+Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/tools` route, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, the main flows of `club-clone.ts` and `club-status.ts` (only GUID encoding and, for `cloneClub`, the existing-club path are tested), the Playwright scrapers and most smaller scripts.
 
 ## Troubleshooting
 
@@ -540,4 +542,3 @@ This has only been seen when the server and client were started from an automate
 Found while writing this document. Listed here rather than fixed.
 
 - **No authentication on `/mcp/nls`.** It is bound to loopback by default (#28), so anyone with local access, or with network access when `MCP_HTTP_HOST` is widened, can call every tool. That includes `scrape_league_clubs` and the NLS write tools `clone_club` and `set_club_inactive`.
-- **Shared chat history.** The Web API keeps one `Agent`, so every browser session shares one conversation.
