@@ -605,6 +605,63 @@ components:
         AssetContent:
           type: string
           nullable: true
+    SocialMediaEntity:
+      type: object
+      properties:
+        SocialMediaID:
+          type: integer
+        SocialName:
+          type: string
+        SocialUrl:
+          type: string
+        SocialLogo:
+          type: string
+          nullable: true
+    ClubSocialLinkEntity:
+      type: object
+      description: A club social link as returned by ClubDetail, with the social media type embedded instead of a flat SocialName.
+      properties:
+        ClubSocialID:
+          type: integer
+        SocialMedia_SocialMediaID:
+          type: integer
+        SocialURL:
+          type: string
+        OwnerType:
+          type: string
+        Active:
+          type: boolean
+          nullable: true
+        Club_ClubID:
+          type: integer
+        SocialMedia:
+          $ref: "#/components/schemas/SocialMediaEntity"
+        ClubGuid:
+          type: string
+          nullable: true
+    ClubFullEntity:
+      description: Response of ClubDetail/{urlFriendlyName}. Same fields as ClubFullDetails, except that each ClubSocialLinks item embeds a SocialMedia object instead of SocialName.
+      allOf:
+        - $ref: "#/components/schemas/ClubEntity"
+        - type: object
+          required: [ClubID, ClubName, ClubGuid]
+          properties:
+            ClubSocialLinks:
+              type: array
+              items:
+                $ref: "#/components/schemas/ClubSocialLinkEntity"
+            ClubAssets:
+              type: array
+              items:
+                $ref: "#/components/schemas/ClubAssetEntity"
+            ClubLogoExists:
+              type: boolean
+            ClubLogo:
+              type: string
+              nullable: true
+            ClubWikiLink:
+              type: string
+              nullable: true
     ClubFullDetails:
       allOf:
         - $ref: "#/components/schemas/ClubEntity"
