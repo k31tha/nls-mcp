@@ -22,7 +22,7 @@
     "wikipedia-club-check": "tsx src/scripts/wikipedia-club-check.ts",
     "pyramid-wikipedia": "tsx src/scripts/pyramid-wikipedia.ts",
     "pyramid-wikipedia-clubs": "tsx src/scripts/pyramid-wikipedia-clubs.ts",
-    "dev:web": "cd web && npm run dev",
+    "dev:web": "pnpm --filter mcp-chat-web dev",
     "start:server:http": "node build/server/http.js"
   },
   "dependencies": {

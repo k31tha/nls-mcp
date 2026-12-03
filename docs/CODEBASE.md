@@ -484,11 +484,15 @@ Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request han
 - the Web API never logs `Agent ready`;
 - a raw `fetch` fails with `Response does not match the HTTP/1.1 protocol (Invalid character in chunk size)`.
 
-**Cause: local software, not this repo.** Software on the machine that inspects loopback HTTP traffic (for example antivirus web protection) can rewrite responses to requests carrying an `mcp-protocol-version` header. It removes `content-length` and inserts `transfer-encoding: chunked`, but leaves the body unchunked, so the client can't parse it. `initialize` gets through because MCP clients only send that header after initialising. The server's own output is correct: Node's TCP handle writes a valid `content-length` head.
+**Cause: the environment the processes run in, not this repo.** Responses to requests carrying an `mcp-protocol-version` header were rewritten on their way between the server and the client: `content-length` removed, `transfer-encoding: chunked` inserted, the body left unchunked, so the client couldn't parse it. `initialize` gets through because MCP clients only send that header after initialising. The server's own output is correct: Node's TCP handle writes a valid `content-length` head.
 
-**How to confirm.** Run a bare `node:http` server and send it the same `POST` twice, with and without `mcp-protocol-version: 2025-03-26`. If only the request with the header comes back with `transfer-encoding: chunked` and no `content-length`, the machine is interfering. Pause the inspecting software's web protection, or exclude `node.exe`, and retry.
+This has only been seen when the server and client were started from an automated agent's shell (Claude Code's Bash tool), including with its sandbox disabled. On the same machine, with the same software running, `pnpm dev:server:http` plus `pnpm dev:api` started from a normal terminal worked (`Agent ready with 13 tools`). Exactly what rewrites the traffic in that environment hasn't been identified.
 
-**Not a fix.** Switching the transport to JSON responses (`enableJsonResponse`) doesn't help, because JSON responses are rewritten too. The stdio transport (`pnpm dev:host`) is unaffected.
+**How to confirm.**
+1. Start `pnpm dev:server:http` and `pnpm dev:api` from your own terminal. If the API logs `Agent ready with 13 tools`, the code is fine; distrust results from the environment that failed.
+2. To show the rewriting directly in the failing environment, run a bare `node:http` server there and send it the same `POST` twice, with and without `mcp-protocol-version: 2025-03-26`. If only the request with the header comes back with `transfer-encoding: chunked` and no `content-length`, that environment is interfering.
+
+**Not a fix.** Switching the transport to JSON responses (`enableJsonResponse`) doesn't help, because JSON responses were rewritten too. The stdio transport (`pnpm dev:host`) is unaffected.
 
 ## Known gaps and inconsistencies
 
