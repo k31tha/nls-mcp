@@ -94,7 +94,13 @@ export function registerNlsTools(server: McpServer): void {
       description: "Get all NLS reference data (lookup values, enumerations, and configuration used across the platform).",
       inputSchema: {},
     },
-    () => apiCall(`${NLS_API.v2}/ReferenceDataApi/ReferenceData/`, undefined, validateOnly(ReferenceDataSchema)),
+    () =>
+      apiCall(
+        `${NLS_API.v2}/ReferenceDataApi/ReferenceData/`,
+        undefined,
+        validateOnly(ReferenceDataSchema),
+        (data) => data ?? { referenceData: null, note: "The NLS API returned 204 No Content: no reference data is available." },
+      ),
   );
 
   server.registerTool(

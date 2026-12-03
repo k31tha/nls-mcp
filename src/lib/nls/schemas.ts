@@ -16,10 +16,11 @@ export const WikiPageSchema = z.object({
 }).passthrough();
 
 /**
- * GET v2/ReferenceDataApi/ReferenceData/. The live endpoint answers 204 No Content,
- * so no field list is known: this only checks that the body is a JSON object or array.
+ * GET v2/ReferenceDataApi/ReferenceData/. The live endpoint answers 204 No Content
+ * (which fetchJson returns as null), so no field list is known: this only checks that
+ * the body is a JSON object or array, or null for no content.
  */
-export const ReferenceDataSchema = z.union([z.array(z.unknown()), z.record(z.unknown())]);
+export const ReferenceDataSchema = z.union([z.array(z.unknown()), z.record(z.unknown())]).nullable();
 
 const ClubSummarySchema = z.object({
   ClubID: z.number(),

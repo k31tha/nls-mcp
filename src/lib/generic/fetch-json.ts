@@ -40,7 +40,8 @@ export async function fetchJson<T = unknown>(
     throw new HttpError(response.status, `${response.status} ${response.statusText} — ${method} ${url}${bodySnippet}`);
   }
 
-  const raw = await response.json();
+  // 204 No Content has an empty body, which response.json() cannot parse.
+  const raw = response.status === 204 ? null : await response.json();
 
   return schema ? schema.parse(raw) : (raw as T);
 }
