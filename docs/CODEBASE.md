@@ -221,7 +221,11 @@ Listens on `API_PORT` (default 3001). There is one `Agent`, so conversation hist
 <a id="web-frontend"></a>
 ## Web frontend — `web/`
 
-Separate package (React 19, Vite, Tailwind 4). `vite.config.ts` proxies `/api` to `http://localhost:3001`. `App.tsx` keeps a `ChatMessage[]` list, posts each input to `/api/chat`, and renders the assistant's `answer` together with its `thinking` and `toolCalls`.
+A pnpm workspace package, `mcp-chat-web` (React 19, Vite 7, Tailwind 4). `pnpm-workspace.yaml` lists it under `packages`, so `pnpm install` at the repo root installs its dependencies too, and the root `allowBuilds: esbuild` permission applies to it. `pnpm dev:web` runs `pnpm --filter mcp-chat-web dev`.
+
+`web/package.json` must list `vite` itself, not just the Vite plugins. The root has a `vite` command (it comes with `vitest`), but `web/vite.config.ts` can't import packages from the root, so without its own `vite` the dev server fails with `Cannot find package 'vite'`. `vite` is pinned to `^7`, the newest major version `@vitejs/plugin-react` 4.x supports.
+
+`vite.config.ts` proxies `/api` to `http://localhost:3001`. `App.tsx` keeps a `ChatMessage[]` list, posts each input to `/api/chat`, and renders the assistant's `answer` together with its `thinking` and `toolCalls`.
 
 ---
 
@@ -502,6 +506,6 @@ Found while writing this document. Listed here rather than fixed.
 - **Registration API wording.** `CLAUDE.md` describes `server.tool(name, schema, handler)`; the code uses `server.registerTool(name, { description, inputSchema }, handler)`.
 - **Unencoded GUIDs in two scripts.** `pyramid-wikipedia-clubs.ts` (line 391) and `wikipedia-club-check.ts` (lines 428 and 731) still put the club GUID into `ClubFullDetailByGuid/{guid}` without `encodeURIComponent`. Those GUIDs come from NLS's own `ClubList` response, not user input, so the risk is low, but it's inconsistent with the tools (#22) and `src/lib/nls` (#26).
 - **Unvalidated tool responses.** `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail` and `club_detail_by_guid` pass no Zod schema, despite the convention that every external response is validated.
-- **Package manager.** `dev:web` runs `npm run dev` and the Host spawns servers through `npx tsx`; the project otherwise uses pnpm.
+- **Package manager.** The Host spawns stdio servers through `npx tsx` (`serverPath` in `src/host/app.ts`); the rest of the project uses pnpm. `dev:web` was moved to pnpm in #32.
 - **Test files in the build output.** `tsconfig.json` includes all of `src/`, so `build/` ships compiled `*.test.js` files. Vitest ignores them (see [Testing](#testing)), but they are dead weight in the build.
 - **Shared chat history.** The Web API keeps one `Agent`, so every browser session shares one conversation.
