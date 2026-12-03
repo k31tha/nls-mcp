@@ -59,9 +59,11 @@ The Agent never talks to a server directly — it only sees the Gateway's `listT
 | Mode | Start | Path |
 |------|-------|------|
 | CLI demo, stdio | `pnpm dev:host` | Host spawns `src/server/nls.ts` as a child process via `pnpm exec tsx` (or `node build/server/nls.js` when built) |
-| CLI demo, HTTP | `pnpm dev:server:http` then `pnpm dev:host -- --http` (or `MCP_TRANSPORT=http`) | Host connects to `${MCP_HTTP_BASE_URL}/mcp/nls` |
+| CLI demo, HTTP | `pnpm dev:server:http` then `pnpm dev:host -- --http` (or `MCP_TRANSPORT=http`) | Host connects to `${MCP_HTTP_BASE_URL}/mcp/nls`, sending the `MCP_HTTP_TOKEN` bearer token |
 | Web chat | `pnpm dev:server:http`, `pnpm dev:api`, `pnpm dev:web` | Browser → Vite (5173) → `/api` proxy → API (3001) → MCP HTTP (3000) |
-| External MCP client | `pnpm dev:server:http` | `.mcp.json` registers `http://localhost:3000/mcp/nls` for Claude Code |
+| External MCP client | `pnpm dev:server:http` | `.mcp.json` registers `http://localhost:3000/mcp/nls` for Claude Code, with `Authorization: Bearer ${MCP_HTTP_TOKEN}`. Claude Code expands the variable from its own environment, not from `.env` |
+
+Every HTTP mode needs `MCP_HTTP_TOKEN`: the server won't start without it, and clients must send it (see [Authentication](#mcp-http-auth)).
 
 ---
 
@@ -70,7 +72,7 @@ The Agent never talks to a server directly — it only sees the Gateway's `listT
 
 Scripted demo entry point. It:
 
-1. Creates a `MultiServerGateway` and registers one server named `nls` — over stdio by default, or HTTP when `--http` is passed or `MCP_TRANSPORT=http`.
+1. Creates a `MultiServerGateway` and registers one server named `nls` — over stdio by default, or HTTP when `--http` is passed or `MCP_TRANSPORT=http`. Over HTTP it sends `mcpHttpAuthHeaders()`.
 2. Creates an `Agent`, calls `initialize()` to load tools, and prints the tool list and mode (LLM vs keyword fallback).
 3. Sends two hard-coded messages (`"What can you do?"`, `"List all active clubs in Non League Social"`) and prints the thinking line, each tool call and the answer.
 4. Calls `gateway.close()`.
@@ -124,7 +126,7 @@ MCP requires one `Client` per server, so the gateway is split in two.
 | Method | Behaviour |
 |--------|-----------|
 | `connect(command, args)` | `StdioClientTransport` — spawns the server process |
-| `connectHttp(url)` | `StreamableHTTPClientTransport` |
+| `connectHttp(url, headers?)` | `StreamableHTTPClientTransport`; `headers` are sent with every request (`requestInit.headers`) |
 | `listTools()` | Returns `ToolInfo { name, description?, inputSchema }[]` |
 | `callTool(name, args)` | Validates the raw result with the SDK's `CallToolResultSchema` (throws `ZodError` on mismatch), then joins all `text` content items with `\n`. Non-text content is dropped. |
 | `close()` | Closes the client |
@@ -134,12 +136,14 @@ MCP requires one `Client` per server, so the gateway is split in two.
 | Method | Behaviour |
 |--------|-----------|
 | `addServer({ name, command, args })` | Connects over stdio, lists tools and records `toolName → serverName` in `toolRoutes` |
-| `addHttpServer({ name, url })` | Same, over Streamable HTTP |
+| `addHttpServer({ name, url, headers? })` | Same, over Streamable HTTP, sending `headers` with every request |
 | `listTools()` | Concatenates every server's tools (fetched live, not from the route map) |
 | `callTool(name, args)` | Routes by `toolRoutes`; throws `Unknown tool "<name>". Known tools: …` if unrouted |
 | `close()` | Closes every gateway in parallel and clears both maps |
 
 If two servers expose the same tool name, the server added last wins the route.
+
+`mcpHttpAuthHeaders(token = process.env.MCP_HTTP_TOKEN)` (exported) returns `{ Authorization: "Bearer <token>" }`, or `undefined` when the token is unset or empty. The Host and the Web API pass it as `headers` to `addHttpServer`.
 
 <a id="mcp-servers"></a>
 ## MCP servers — `src/server/`
@@ -153,13 +157,18 @@ Both entry points create an `McpServer({ name: "nls", version: "1.0.0" })` with 
 
 In `http.ts` the server is built by the exported `createNlsServer()`, which `http.test.ts` uses to check the registered tools.
 
-**Binding.** `/mcp/nls` has no authentication, and `scrape_league_clubs` loads any URL in a headless browser. For that reason `http.ts` listens on loopback only by default. One `HOST` value (`MCP_HTTP_HOST`, default `127.0.0.1`) is passed both to `createMcpExpressApp({ host })` and to `app.listen(PORT, HOST)`. Both need it:
+<a id="mcp-http-auth"></a>
+**Authentication.** Every `/mcp/nls` request must send `Authorization: Bearer <MCP_HTTP_TOKEN>`.
+- `http.ts` exits with code 1 at startup if `MCP_HTTP_TOKEN` is unset or empty, logging `MCP_HTTP_TOKEN is required: …`. There is no unauthenticated mode.
+- The exported `bearerAuth(token)` middleware guards `POST`, `GET` and `DELETE`. It compares the whole header against `Bearer <token>` with `timingSafeEqual` (after a length check). On a mismatch it returns `401` with `WWW-Authenticate: Bearer` and JSON-RPC `-32001 "Unauthorized"`, before any MCP handling.
+
+**Binding.** `scrape_league_clubs` loads any URL in a headless browser, so `http.ts` also listens on loopback only by default. One `HOST` value (`MCP_HTTP_HOST`, default `127.0.0.1`) is passed both to `createMcpExpressApp({ host })` and to `app.listen(PORT, HOST)`. Both need it:
 - the app adds the SDK's Host-header check against DNS rebinding only when the host is a loopback name;
 - the listener's host decides which network interfaces accept connections.
 
-The Host-header check alone doesn't stop another machine, because it can send `Host: localhost`. Setting `MCP_HTTP_HOST=0.0.0.0` (e.g. in a container) exposes the endpoint to the network. The SDK then logs a warning that DNS rebinding protection is off. `localhost` clients still connect: Node falls back from `::1` to `127.0.0.1`.
+The Host-header check alone doesn't stop another machine, because it can send `Host: localhost`. Setting `MCP_HTTP_HOST=0.0.0.0` (e.g. in a container) exposes the endpoint to the network, where the bearer token is then the only protection; the token travels in clear text unless TLS is added in front. The SDK then logs a warning that DNS rebinding protection is off. `localhost` clients still connect: Node falls back from `::1` to `127.0.0.1`.
 
-`http.ts` mounts `/mcp/nls`:
+`http.ts` mounts `/mcp/nls`, each method behind `bearerAuth`:
 
 - `POST` — stateless: a fresh `McpServer` and `StreamableHTTPServerTransport({ sessionIdGenerator: undefined })` are created per request and closed when the response closes. Unhandled errors return JSON-RPC `-32603`.
 - `GET` / `DELETE` — `405` with JSON-RPC `-32000 "Method not allowed."`.
@@ -208,7 +217,7 @@ The exported helpers `scrapeClubs(pageUrl, selector, attribute)` and `scrapeNati
 <a id="web-api"></a>
 ## Web API — `src/api/server.ts`
 
-Express app with `cors()` and `express.json()`. On startup it connects a `MultiServerGateway` to `${MCP_HTTP_BASE_URL ?? "http://localhost:3000"}/mcp/nls` and initialises a startup `Agent`, which serves `/api/tools`; if that fails it logs and exits with code 1 (so the MCP HTTP server must already be running).
+Express app with `cors()` and `express.json()`. On startup it connects a `MultiServerGateway` to `${MCP_HTTP_BASE_URL ?? "http://localhost:3000"}/mcp/nls` sending `mcpHttpAuthHeaders()`, and initialises a startup `Agent`, which serves `/api/tools`; if that fails it logs and exits with code 1 (so the MCP HTTP server must already be running).
 
 | Route | Body | Response |
 |-------|------|----------|
@@ -484,6 +493,7 @@ Output defaults to `wiki-pyramid-check.csv` (`--output <file>` to change). Write
 | `MCP_HTTP_BASE_URL` | Host (HTTP mode), Web API | `http://localhost:3000` |
 | `PORT` | `src/server/http.ts` | `3000` |
 | `MCP_HTTP_HOST` | `src/server/http.ts` (bind address and DNS rebinding host) | `127.0.0.1` |
+| `MCP_HTTP_TOKEN` | `src/server/http.ts` (required bearer token); Host (HTTP mode), Web API and `.mcp.json` send it | none: the HTTP server won't start without it |
 | `API_PORT` | `src/api/server.ts` | `3001` |
 | `DEBUG` | `fetchJson` request logging (`1` or `true`) | off |
 
@@ -510,15 +520,23 @@ Leave `tsconfig.json` itself including the tests, so editors and the first pass 
 | `src/lib/nls/config.test.ts` | `clubDetailByGuidUrl`: unchanged URL for a real GUID, single encoded segment for `/`, `?`, `#` |
 | `src/lib/nls/nls-yaml.test.ts` | `docs/NLS.yaml` defines every `#/components/schemas/…` it references (no dangling `$ref`) |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid`; response validation for the five schema-checked tools (wrong shape → `isError`, unknown fields returned unchanged and in order), using the real-response fixtures in `__fixtures__/`; `get_reference_data` on a 204 returns the explicit no-data result |
-| `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST` |
+| `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST`; `bearerAuth` accepts the right token and rejects a missing header, a wrong token, a different-length token and a token without `Bearer` (`401`, `WWW-Authenticate`, JSON-RPC error); every `/mcp/nls` method is guarded; startup exits without `MCP_HTTP_TOKEN` |
+| `src/client/gateway.test.ts` | `mcpHttpAuthHeaders`; `addHttpServer` passes `headers` to the transport (SDK client and transport mocked) |
 | `src/host/app.test.ts` | `serverPath`: `pnpm exec tsx` for TypeScript sources, `node` for builds (gateway and agent mocked, since `app.ts` runs `main()` on import) |
 | `src/agent/agent.test.ts` | Keyword fallback: each routing rule, the "only call exposed tools" guard, and that the removed demo keywords no longer call a tool (fake gateway, `ANTHROPIC_API_KEY` unset) |
-| `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable); chat sessions: separate history per `sessionId`, reset of one session only, LRU eviction at 100 sessions, `400` without a valid `sessionId` (Express and `Agent` mocked) |
+| `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable); chat sessions: separate history per `sessionId`, reset of one session only, LRU eviction at 100 sessions, `400` without a valid `sessionId`; the MCP auth headers are passed to `addHttpServer` (Express and `Agent` mocked) |
 | `src/scripts/pyramid-wikipedia.test.ts`, `pyramid-wikipedia-clubs.test.ts` | Season-link resolution, section discovery, club matching, wrong-league selection |
 
-Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/tools` route, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, the main flows of `club-clone.ts` and `club-status.ts` (only GUID encoding and, for `cloneClub`, the existing-club path are tested), the Playwright scrapers and most smaller scripts.
+Not covered: the LLM path in `agent.ts`, most of `gateway.ts` (only the HTTP headers are tested), `nls.ts`, the request handling in `http.ts`, the `/api/tools` route, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, the main flows of `club-clone.ts` and `club-status.ts` (only GUID encoding and, for `cloneClub`, the existing-club path are tested), the Playwright scrapers and most smaller scripts.
 
 ## Troubleshooting
+
+### HTTP MCP: server exits at startup, or clients get `401 Unauthorized`
+
+- **`MCP_HTTP_TOKEN is required` and exit code 1:** set `MCP_HTTP_TOKEN` in `.env`. Any hard-to-guess value works, e.g. `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+- **`401` from the Web API or Host:** they read the same `.env`, so check that it is the same token and was loaded (both import `dotenv/config`).
+- **Claude Code's `nls` server fails to connect:** `.mcp.json` sends `Bearer ${MCP_HTTP_TOKEN}` from Claude Code's own environment, which doesn't read `.env`. Set `MCP_HTTP_TOKEN` as a user environment variable to the same value and restart Claude Code.
+
 
 ### HTTP MCP: `initialize` works, then `tools/list` hangs or fails
 
@@ -541,4 +559,4 @@ This has only been seen when the server and client were started from an automate
 
 Found while writing this document. Listed here rather than fixed.
 
-- **No authentication on `/mcp/nls`.** It is bound to loopback by default (#28), so anyone with local access, or with network access when `MCP_HTTP_HOST` is widened, can call every tool. That includes `scrape_league_clubs` and the NLS write tools `clone_club` and `set_club_inactive`.
+- None currently open.
