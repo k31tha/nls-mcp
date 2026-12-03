@@ -3,6 +3,13 @@ import { z } from "zod";
 import { apiCall } from "../../lib/generic/api-call.js";
 import { fetchJson } from "../../lib/generic/fetch-json.js";
 import { NLS_API } from "../../lib/nls/config.js";
+import {
+  ClubFullDetailSchema,
+  ClubSearchResultsSchema,
+  ReferenceDataSchema,
+  WikiPageSchema,
+  validateOnly,
+} from "../../lib/nls/schemas.js";
 import { cloneClub } from "../../lib/nls/club-clone.js";
 import { setClubInactive } from "../../lib/nls/club-status.js";
 import { fetchWikipediaPageHtml, extractWikipediaSection } from "../../lib/nls/wikipedia.js";
@@ -78,7 +85,7 @@ export function registerNlsTools(server: McpServer): void {
         name: z.string().describe("The name of the NLS wiki page"),
       },
     },
-    ({ name }) => apiCall(`${NLS_API.v3}/WikiPageApi/WikiPages/${encodeURIComponent(name)}`),
+    ({ name }) => apiCall(`${NLS_API.v3}/WikiPageApi/WikiPages/${encodeURIComponent(name)}`, undefined, validateOnly(WikiPageSchema)),
   );
 
   server.registerTool(
@@ -87,7 +94,7 @@ export function registerNlsTools(server: McpServer): void {
       description: "Get all NLS reference data (lookup values, enumerations, and configuration used across the platform).",
       inputSchema: {},
     },
-    () => apiCall(`${NLS_API.v2}/ReferenceDataApi/ReferenceData/`),
+    () => apiCall(`${NLS_API.v2}/ReferenceDataApi/ReferenceData/`, undefined, validateOnly(ReferenceDataSchema)),
   );
 
   server.registerTool(
@@ -98,7 +105,7 @@ export function registerNlsTools(server: McpServer): void {
         term: z.string().describe("The search term to find clubs"),
       },
     },
-    ({ term }) => apiCall(`${NLS_API.v1}/ClubApi/ClubSearch/${encodeURIComponent(term)}`),
+    ({ term }) => apiCall(`${NLS_API.v1}/ClubApi/ClubSearch/${encodeURIComponent(term)}`, undefined, validateOnly(ClubSearchResultsSchema)),
   );
 
   server.registerTool(
@@ -109,7 +116,12 @@ export function registerNlsTools(server: McpServer): void {
         urlFriendlyName: z.string().describe("The URL-friendly name of the club"),
       },
     },
-    ({ urlFriendlyName }) => apiCall(`${NLS_API.v2}/ClubApi/ClubFullDetail/${encodeURIComponent(urlFriendlyName)}`),
+    ({ urlFriendlyName }) =>
+      apiCall(
+        `${NLS_API.v2}/ClubApi/ClubFullDetail/${encodeURIComponent(urlFriendlyName)}`,
+        undefined,
+        validateOnly(ClubFullDetailSchema),
+      ),
   );
 
   server.registerTool(
@@ -120,7 +132,7 @@ export function registerNlsTools(server: McpServer): void {
         guid: z.string().describe("The GUID of the club"),
       },
     },
-    ({ guid }) => apiCall(`${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${encodeURIComponent(guid)}`),
+    ({ guid }) => apiCall(`${NLS_API.v2}/ClubApi/ClubFullDetailByGuid/${encodeURIComponent(guid)}`, undefined, validateOnly(ClubFullDetailSchema)),
   );
 
   server.registerTool(

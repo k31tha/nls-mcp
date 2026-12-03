@@ -1,17 +1,10 @@
-import { z } from "zod";
+import type { z } from "zod";
 import { fetchJson, HttpError } from "../generic/fetch-json.js";
 import { fetchWikipediaHtml } from "./wikipedia.js";
 import { NLS_API } from "./config.js";
+import { WikiPageSchema } from "./schemas.js";
 
 const NLS_WIKI_BASE = `${NLS_API.v3}/WikiPageApi/WikiPages`;
-
-const WikiPageSchema = z.object({
-  WikiPageID: z.number(),
-  WikiPageName: z.string(),
-  WikiContent: z.string(),
-  CreatedDate: z.string().nullable(),
-  ModifiedDate: z.string().nullable(),
-}).passthrough();
 
 export type WikiPage = z.infer<typeof WikiPageSchema>;
 
