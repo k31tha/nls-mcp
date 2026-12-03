@@ -17,7 +17,7 @@ import "dotenv/config";
 import express from "express";
 import cors from "cors";
 import { z } from "zod";
-import { MultiServerGateway } from "../client/gateway.js";
+import { MultiServerGateway, mcpHttpAuthHeaders } from "../client/gateway.js";
 import { Agent } from "../agent/agent.js";
 
 const app = express();
@@ -34,6 +34,7 @@ try {
   await gateway.addHttpServer({
     name: "nls",
     url: `${baseUrl}/mcp/nls`,
+    headers: mcpHttpAuthHeaders(),
   });
   console.log("[API] NLS server connected.");
 

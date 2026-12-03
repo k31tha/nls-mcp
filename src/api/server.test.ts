@@ -37,6 +37,7 @@ describe("api server startup", () => {
 
   it("calls process.exit(1) and logs to stderr when MCP connection fails", async () => {
     vi.doMock("../client/gateway.js", () => ({
+      mcpHttpAuthHeaders: vi.fn(() => ({ Authorization: "Bearer test-token" })),
       MultiServerGateway: vi.fn(function () {
         return {
           addHttpServer: vi.fn().mockRejectedValue(new Error("ECONNREFUSED")),
@@ -64,9 +65,11 @@ describe("api server startup", () => {
 
   it("initialises the agent and starts listening when MCP connection succeeds", async () => {
     const mockInitialize = vi.fn().mockResolvedValue(undefined);
+    const addHttpServer = vi.fn().mockResolvedValue(undefined);
     vi.doMock("../client/gateway.js", () => ({
+      mcpHttpAuthHeaders: vi.fn(() => ({ Authorization: "Bearer test-token" })),
       MultiServerGateway: vi.fn(function () {
-        return { addHttpServer: vi.fn().mockResolvedValue(undefined) };
+        return { addHttpServer };
       }),
     }));
     vi.doMock("../agent/agent.js", () => ({
@@ -82,6 +85,7 @@ describe("api server startup", () => {
     expect(exitSpy).not.toHaveBeenCalled();
     expect(mockInitialize).toHaveBeenCalledOnce();
     expect(mockApp.listen).toHaveBeenCalledOnce();
+    expect(addHttpServer).toHaveBeenCalledWith(expect.objectContaining({ headers: { Authorization: "Bearer test-token" } }));
   });
 });
 
@@ -118,6 +122,7 @@ describe("api chat sessions", () => {
 
   async function startServer() {
     vi.doMock("../client/gateway.js", () => ({
+      mcpHttpAuthHeaders: vi.fn(() => ({ Authorization: "Bearer test-token" })),
       MultiServerGateway: vi.fn(function () {
         return { addHttpServer: vi.fn().mockResolvedValue(undefined) };
       }),

@@ -54,8 +54,8 @@ export class McpGateway {
   /**
    * Connect to an MCP server over Streamable HTTP.
    */
-  async connectHttp(url: string): Promise<void> {
-    this.transport = new StreamableHTTPClientTransport(new URL(url));
+  async connectHttp(url: string, headers?: Record<string, string>): Promise<void> {
+    this.transport = new StreamableHTTPClientTransport(new URL(url), headers ? { requestInit: { headers } } : undefined);
     await this.client.connect(this.transport);
   }
 
@@ -108,6 +108,13 @@ export interface HttpServerConfig {
   /** Friendly name used in logs and error messages. */
   name: string;
   url: string;
+  /** Sent with every request, e.g. from mcpHttpAuthHeaders(). */
+  headers?: Record<string, string>;
+}
+
+/** Authorization header for the NLS MCP HTTP server, or undefined when there is no token. */
+export function mcpHttpAuthHeaders(token = process.env.MCP_HTTP_TOKEN): Record<string, string> | undefined {
+  return token ? { Authorization: `Bearer ${token}` } : undefined;
 }
 
 /**
@@ -148,7 +155,7 @@ export class MultiServerGateway {
    */
   async addHttpServer(config: HttpServerConfig): Promise<ToolInfo[]> {
     const gw = new McpGateway();
-    await gw.connectHttp(config.url);
+    await gw.connectHttp(config.url, config.headers);
     this.gateways.set(config.name, gw);
 
     const tools = await gw.listTools();

@@ -29,7 +29,7 @@
  */
 
 import "dotenv/config";
-import { MultiServerGateway } from "../client/gateway.js";
+import { MultiServerGateway, mcpHttpAuthHeaders } from "../client/gateway.js";
 import { Agent } from "../agent/agent.js";
 
 const useHttp =
@@ -63,6 +63,7 @@ async function main() {
     await gateway.addHttpServer({
       name: "nls",
       url: `${baseUrl}/mcp/nls`,
+      headers: mcpHttpAuthHeaders(),
     });
     console.log("[Host] NLS server connected (HTTP).");
   } else {
