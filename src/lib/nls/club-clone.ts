@@ -2,6 +2,7 @@ import { z } from "zod";
 import { fetchJson } from "../generic/fetch-json.js";
 import { NLS_API } from "./config.js";
 import { updateClubPyramid } from "./club-pyramid.js";
+import { findClubByName } from "./club-search.js";
 
 const SourceClubSchema = z.object({
   ClubID: z.number(),
@@ -25,12 +26,6 @@ const SaveResponseSchema = z.object({
     ErrorMessage: z.string(),
   })).nullable().optional(),
 });
-
-const ClubSearchResultSchema = z.array(z.object({
-  ClubID: z.number(),
-  ClubGuid: z.string().nullable(),
-  ClubName: z.string(),
-}));
 
 const ClubWikiLinkSchema = z.object({
   ClubWikiLink: z.string().nullable().optional(),
@@ -57,14 +52,7 @@ export async function cloneClub(
   );
 
   // Check if a club with this name already exists
-  const searchResults = await fetchJson(
-    `${NLS_API.v1}/ClubApi/ClubSearch/${encodeURIComponent(newName)}`,
-    undefined,
-    ClubSearchResultSchema,
-  );
-  const existing = searchResults.find(
-    (c) => c.ClubName.toLowerCase() === newName.toLowerCase(),
-  );
+  const existing = await findClubByName(newName);
 
   let clubId: number;
   let clubGuid: string;

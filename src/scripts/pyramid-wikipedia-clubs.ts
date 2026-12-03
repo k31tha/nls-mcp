@@ -5,6 +5,7 @@ import { fetchJson } from "../lib/generic/fetch-json.js";
 import { NLS_API, clubDetailByGuidUrl } from "../lib/nls/config.js";
 import { fetchWikipediaPageHtmlByUrl, extractWikipediaSection, extractClubWebsiteFromWikiPage } from "../lib/nls/wikipedia.js";
 import { updateClubPyramid } from "../lib/nls/club-pyramid.js";
+import { findClubByName } from "../lib/nls/club-search.js";
 import { z } from "zod";
 
 const IN_FILE = "pyramid-wikipedia.csv";
@@ -48,12 +49,6 @@ const SaveResponseSchema = z.object({
     ErrorMessage: z.string(),
   })).nullable().optional(),
 });
-
-const ClubSearchResultSchema = z.array(z.object({
-  ClubID: z.number(),
-  ClubGuid: z.string().nullable(),
-  ClubName: z.string(),
-}));
 
 const PyramidLeagueSchema = z.object({
   pyramidId: z.number(),
@@ -564,12 +559,7 @@ async function addWikiOnlyClubs(
     }
 
     try {
-      const searchResults = await fetchJson(
-        `${NLS_API.v1}/ClubApi/ClubSearch/${encodeURIComponent(clubName)}`,
-        undefined,
-        ClubSearchResultSchema,
-      );
-      const existing = searchResults.find((c) => c.ClubName.toLowerCase() === clubName.toLowerCase());
+      const existing = await findClubByName(clubName);
       if (existing) {
         console.log(`    [skip] "${clubName}" already exists (ClubID: ${existing.ClubID})`);
         continue;
