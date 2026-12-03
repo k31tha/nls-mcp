@@ -29,18 +29,32 @@ export function createNlsServer(): McpServer {
   return server;
 }
 
+function debugLog(message: string): void {
+  if (process.env.DEBUG === "1" || process.env.DEBUG === "true") console.error("[bearerAuth]", message);
+}
+
+/** Why a request failed the token check, for the debug log. Never includes the token itself. */
+function rejectionReason(header: string | undefined): string {
+  if (!header) return "no Authorization header";
+  if (!header.startsWith("Bearer ")) return "not a Bearer token";
+  return `token mismatch (${header.length - "Bearer ".length} chars)`;
+}
+
 /**
  * Express middleware that lets a request through only if it carries
  * `Authorization: Bearer <token>`, compared in constant time.
+ * With DEBUG=1 or DEBUG=true it logs each outcome to stderr, without the token.
  */
 export function bearerAuth(token: string) {
   const expected = Buffer.from(`Bearer ${token}`);
   return (req: Request, res: Response, next: NextFunction): void => {
     const given = Buffer.from(req.headers.authorization ?? "");
     if (given.length === expected.length && timingSafeEqual(given, expected)) {
+      debugLog(`${req.method} ${req.path}: accepted`);
       next();
       return;
     }
+    debugLog(`${req.method} ${req.path}: rejected — ${rejectionReason(req.headers.authorization)}`);
     res
       .status(401)
       .set("WWW-Authenticate", "Bearer")
