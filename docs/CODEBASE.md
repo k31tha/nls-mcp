@@ -506,6 +506,7 @@ Leave `tsconfig.json` itself including the tests, so editors and the first pass 
 | `src/lib/nls/club-status.test.ts`, `club-clone.test.ts` | GUID encoding in `setClubInactive` and `cloneClub`; `cloneClub` reuses an existing club from grouped search results without writing |
 | `src/lib/nls/club-search.test.ts` | `findClubByName`: match inside groups, case-insensitive, no exact match, empty result, path encoding (real `club_search.json` fixture) |
 | `src/lib/nls/config.test.ts` | `clubDetailByGuidUrl`: unchanged URL for a real GUID, single encoded segment for `/`, `?`, `#` |
+| `src/lib/nls/nls-yaml.test.ts` | `docs/NLS.yaml` defines every `#/components/schemas/…` it references (no dangling `$ref`) |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid`; response validation for the five schema-checked tools (wrong shape → `isError`, unknown fields returned unchanged and in order), using the real-response fixtures in `__fixtures__/`; `get_reference_data` on a 204 returns the explicit no-data result |
 | `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST` |
 | `src/host/app.test.ts` | `serverPath`: `pnpm exec tsx` for TypeScript sources, `node` for builds (gateway and agent mocked, since `app.ts` runs `main()` on import) |
@@ -539,5 +540,4 @@ This has only been seen when the server and client were started from an automate
 Found while writing this document. Listed here rather than fixed.
 
 - **No authentication on `/mcp/nls`.** It is bound to loopback by default (#28), so anyone with local access, or with network access when `MCP_HTTP_HOST` is widened, can call every tool. That includes `scrape_league_clubs` and the NLS write tools `clone_club` and `set_club_inactive`.
-- **`ClubFullEntity` is undefined in `NLS.yaml`.** It is referenced by `v2/ClubApi/ClubDetail/{urlFriendlyName}`, which no tool calls.
 - **Shared chat history.** The Web API keeps one `Agent`, so every browser session shares one conversation.
