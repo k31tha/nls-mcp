@@ -65,6 +65,52 @@ The Agent never talks to a server directly — it only sees the Gateway's `listT
 
 Every HTTP mode needs `MCP_HTTP_TOKEN`: the server won't start without it, and clients must send it (see [Authentication](#mcp-http-auth)).
 
+### Connectivity and credentials
+
+What each connection carries. Dashed lines are the alternative stdio path; nothing on it is authenticated, because it is a child process of the Host.
+
+```mermaid
+flowchart LR
+  browser["Browser<br/>React UI (web/)"]
+  vite["Vite dev server<br/>:5173"]
+  api["Web API<br/>src/api/server.ts :3001"]
+  host["Host<br/>src/host/app.ts"]
+  cc["Claude Code<br/>(.mcp.json)"]
+  http["MCP server, HTTP<br/>src/server/http.ts :3000<br/>/mcp/nls"]
+  stdio["MCP server, stdio<br/>src/server/nls.ts"]
+  anthropic["Anthropic API"]
+  nls["NLS REST API"]
+  wiki["Wikipedia"]
+  leagues["League websites"]
+
+  browser -- "sessionId (UUID, not a secret)<br/>no auth" --> vite
+  vite -- "proxy /api" --> api
+  api -- "Authorization: Bearer MCP_HTTP_TOKEN" --> http
+  host -- "--http: Authorization: Bearer MCP_HTTP_TOKEN" --> http
+  cc -- "Authorization: Bearer MCP_HTTP_TOKEN<br/>(from Claude Code's environment)" --> http
+  host -. "stdio: no token<br/>env: NLS_API_BASE_URL, WIKIPEDIA_*, DEBUG" .-> stdio
+  api -- "x-api-key: ANTHROPIC_API_KEY<br/>(LLM mode)" --> anthropic
+  host -- "x-api-key: ANTHROPIC_API_KEY<br/>(LLM mode)" --> anthropic
+  http -- "no credentials" --> nls
+  stdio -. "no credentials" .-> nls
+  http -- "no credentials<br/>(browser User-Agent)" --> wiki
+  http -- "Playwright, no credentials" --> leagues
+```
+
+| Connection | Credential or identifier | Where it is set | Checked by |
+|------------|--------------------------|-----------------|------------|
+| Browser → Web API (via the Vite proxy) | `sessionId` UUID in the JSON body; no auth | `crypto.randomUUID()` per tab in `App.tsx` | `/api/chat` validates it is a UUID; it selects the conversation, it doesn't authenticate |
+| Web API → `/mcp/nls` | `Authorization: Bearer <MCP_HTTP_TOKEN>` | `mcpHttpAuthHeaders()`, from `.env` | `bearerAuth` in `http.ts` (`401` on mismatch) |
+| Host (`--http`) → `/mcp/nls` | Same bearer token | Same | Same |
+| Claude Code → `/mcp/nls` | Same bearer token | `.mcp.json` header, `${MCP_HTTP_TOKEN}` from Claude Code's environment (not `.env`) | Same |
+| Host (stdio) → `nls.ts` | None: a child process over stdin/stdout | `stdioServerEnv()` forwards config only; secrets stay in the Host | — |
+| Agent (in the Web API or Host) → Anthropic API | `x-api-key: <ANTHROPIC_API_KEY>` | The Anthropic SDK reads `ANTHROPIC_API_KEY`; unset means keyword fallback and no call | Anthropic |
+| MCP server or CLI scripts → NLS REST API | None. `fetchJson` sends only `Accept` and `Content-Type`, including on the write endpoints (`AddClub`, `EditClub`, `AddClubSocial`) | — | — (see known gaps) |
+| MCP server → Wikipedia | None; article HTML fetches send a browser `User-Agent` | `wikipedia.ts` | — |
+| MCP server → league websites | None (headless Chromium) | `league-scraper-tools.ts` | — |
+
+`MCP_HTTP_TOKEN` is the only secret that crosses a process boundary inside the system. `ANTHROPIC_API_KEY` goes only from the process running the Agent to Anthropic.
+
 ---
 
 <a id="host"></a>
@@ -565,4 +611,4 @@ This has only been seen when the server and client were started from an automate
 
 Found while writing this document. Listed here rather than fixed.
 
-- None currently open.
+- **NLS REST API calls carry no credentials.** `fetchJson` sends only `Accept` and `Content-Type`, and that includes the write endpoints (`v2/ClubApi/AddClub`, `EditClub`, `AddClubSocial`). So whoever can reach the API can change club data, and there is nowhere to configure a credential if the API starts requiring one. Whether the upstream API is meant to be open needs confirming with its owners.
