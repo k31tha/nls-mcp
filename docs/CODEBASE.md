@@ -58,7 +58,7 @@ The Agent never talks to a server directly — it only sees the Gateway's `listT
 
 | Mode | Start | Path |
 |------|-------|------|
-| CLI demo, stdio | `pnpm dev:host` | Host spawns `src/server/nls.ts` as a child process via `npx tsx` (or `node build/server/nls.js` when built) |
+| CLI demo, stdio | `pnpm dev:host` | Host spawns `src/server/nls.ts` as a child process via `pnpm exec tsx` (or `node build/server/nls.js` when built) |
 | CLI demo, HTTP | `pnpm dev:server:http` then `pnpm dev:host -- --http` (or `MCP_TRANSPORT=http`) | Host connects to `${MCP_HTTP_BASE_URL}/mcp/nls` |
 | Web chat | `pnpm dev:server:http`, `pnpm dev:api`, `pnpm dev:web` | Browser → Vite (5173) → `/api` proxy → API (3001) → MCP HTTP (3000) |
 | External MCP client | `pnpm dev:server:http` | `.mcp.json` registers `http://localhost:3000/mcp/nls` for Claude Code |
@@ -75,7 +75,7 @@ Scripted demo entry point. It:
 3. Sends two hard-coded messages (`"What can you do?"`, `"List all active clubs in Non League Social"`) and prints the thinking line, each tool call and the answer.
 4. Calls `gateway.close()`.
 
-`serverPath(name)` picks `npx tsx src/server/<name>.ts` when running from source (`import.meta.url` ends in `.ts`), otherwise `node build/server/<name>.js`.
+`serverPath(name, isTs?)` (exported) returns `pnpm exec tsx src/server/<name>.ts` when running from source, otherwise `node build/server/<name>.js`. `isTs` defaults to `import.meta.url.endsWith(".ts")`. The SDK starts the command with `cross-spawn`, which resolves pnpm's `.cmd` shim on Windows.
 
 <a id="agent"></a>
 ## Agent — `src/agent/agent.ts`
@@ -479,6 +479,7 @@ Vitest; test files sit next to their source (`foo.ts` → `foo.test.ts`). `pnpm 
 | `src/lib/nls/config.test.ts` | `clubDetailByGuidUrl`: unchanged URL for a real GUID, single encoded segment for `/`, `?`, `#` |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid` |
 | `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST` |
+| `src/host/app.test.ts` | `serverPath`: `pnpm exec tsx` for TypeScript sources, `node` for builds (gateway and agent mocked, since `app.ts` runs `main()` on import) |
 | `src/agent/agent.test.ts` | Keyword fallback: each routing rule, the "only call exposed tools" guard, and that the removed demo keywords no longer call a tool (fake gateway, `ANTHROPIC_API_KEY` unset) |
 | `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable) |
 | `src/scripts/pyramid-wikipedia.test.ts`, `pyramid-wikipedia-clubs.test.ts` | Season-link resolution, section discovery, club matching, wrong-league selection |
@@ -510,6 +511,5 @@ Found while writing this document. Listed here rather than fixed.
 
 - **No authentication on `/mcp/nls`.** It is bound to loopback by default (#28), so anyone with local access, or with network access when `MCP_HTTP_HOST` is widened, can call every tool. That includes `scrape_league_clubs` and the NLS write tools `clone_club` and `set_club_inactive`.
 - **Unvalidated tool responses.** `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail` and `club_detail_by_guid` pass no Zod schema, despite the convention that every external response is validated.
-- **Package manager.** The Host spawns stdio servers through `npx tsx` (`serverPath` in `src/host/app.ts`); the rest of the project uses pnpm. `dev:web` was moved to pnpm in #32.
 - **Test files in the build output.** `tsconfig.json` includes all of `src/`, so `build/` ships compiled `*.test.js` files. Vitest ignores them (see [Testing](#testing)), but they are dead weight in the build.
 - **Shared chat history.** The Web API keeps one `Agent`, so every browser session shares one conversation.
