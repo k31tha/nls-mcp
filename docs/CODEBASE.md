@@ -300,7 +300,7 @@ Shared response schemas for the read-only NLS tools, built from real responses c
 |--------|----------|-----------------|
 | `WikiPageSchema` | `v3/WikiPageApi/WikiPages/{name}` (also used by `wiki.ts`) | `WikiPageID`, `WikiPageName`, `WikiContent`, `CreatedDate` / `ModifiedDate` (nullable) |
 | `ReferenceDataSchema` | `v2/ReferenceDataApi/ReferenceData/` | none: any JSON object or array |
-| `ClubSearchResultsSchema` | `v1/ClubApi/ClubSearch/{term}` | per group `Initial`, `ClubCount`, `Clubs[]`; per club `ClubID`, `ClubName`, `ClubGuid` (nullable) |
+| `ClubSearchResultsSchema` | `v1/ClubApi/ClubSearch/{term}` (also used by [`club-search.ts`](#nlsclub-searchts)) | per group `Initial`, `ClubCount`, `Clubs[]`; per club `ClubID`, `ClubName`, `ClubGuid` (nullable) |
 | `ClubFullDetailSchema` | `v2/ClubApi/ClubFullDetail/{urlFriendlyName}` and `ClubFullDetailByGuid/{guid}` (same shape) | `ClubID`, `ClubName`, `ClubGuid`, `UrlFriendlyName` (nullable) |
 
 `validateOnly(schema)` checks a response against a schema but returns the response as received. The tools use it because a parsed passthrough object puts the schema's keys first, which would reorder the JSON sent to the model. With it, tool output is the API JSON unchanged.
@@ -327,6 +327,13 @@ Endpoint `v3/WikiPageApi/WikiPages`. Responses are validated with `WikiPageSchem
 | `updateWikiPage(name, content)` | `POST …/{name}` with the same body |
 | `getOrCreateWikiPage(name, wikipediaName, { refresh? })` | Returns the existing page unless `refresh`; otherwise fetches Parsoid HTML for `wikipediaName` and creates or updates |
 
+<a id="nlsclub-searchts"></a>
+### `nls/club-search.ts`
+
+`findClubByName(name): Promise<ClubSearchClub | undefined>` searches `v1/ClubApi/ClubSearch/{name}` (name URI-encoded), validates with `ClubSearchResultsSchema`, flattens the groups and returns the club whose `ClubName` equals `name` ignoring case. `ClubSearchClub` is `{ ClubID, ClubName, ClubGuid: string | null }` plus passthrough fields.
+
+The endpoint groups clubs by initial (`[{ Initial, ClubCount, Clubs }]`), so callers must not parse it as a flat club array. `cloneClub` and `pyramid-wikipedia-clubs --add-wiki-only` use this function for their "already exists" check.
+
 <a id="club-statusts"></a>
 ### `nls/club-status.ts`
 
@@ -346,7 +353,7 @@ Endpoint `v3/WikiPageApi/WikiPages`. Responses are validated with `WikiPageSchem
 `cloneClub(sourceGuid, newName, wikiUrl?, pyramidId?): Promise<CloneResult>`
 
 1. Reads the source club (`ClubFullDetailByGuid`).
-2. Searches `v1/ClubApi/ClubSearch/{newName}`. A case-insensitive exact name match is reused (`alreadyExisted: true`); otherwise `v2/ClubApi/AddClub` creates a club with the source's address, postcode, website, location, email, nicknames and `MinorClub`, plus `Active: true`, `DisableAutoUpdate: true`, `StatusTypeId: 1`. `ClubID` 0 or `fluentErrors` → `{ success: false }`.
+2. Looks up `newName` with [`findClubByName`](#nlsclub-searchts). A case-insensitive exact name match is reused (`alreadyExisted: true`); otherwise `v2/ClubApi/AddClub` creates a club with the source's address, postcode, website, location, email, nicknames and `MinorClub`, plus `Active: true`, `DisableAutoUpdate: true`, `StatusTypeId: 1`. `ClubID` 0 or `fluentErrors` → `{ success: false }`.
 3. Wiki link = `wikiUrl ?? source.ClubWikiLink`. If the target already has the same link nothing happens; if it has a different one a mismatch is logged and it is left as is; if it has none, `v2/ClubApi/AddClubSocial` is called with `SocialMedia_SocialMediaID: 10` (Wikipedia).
 4. When `pyramidId` is given, calls `updateClubPyramid`.
 
@@ -436,7 +443,7 @@ When several clubs match, a club in the same league is preferred, otherwise the 
 
 Write modes (interactive `y/n/q` prompts unless `--bulk`):
 
-- `--add-wiki-only` — creates each `WIKI_ONLY` club via `AddClub` + `AddClubSocial`, taking the website from the club's Wikipedia infobox.
+- `--add-wiki-only` — creates each `WIKI_ONLY` club via `AddClub` + `AddClubSocial`, taking the website from the club's Wikipedia infobox. A club that `findClubByName` already finds in NLS is skipped. If the search itself fails, the club is created anyway.
 - `--fix-wrong-league` — `selectWrongLeagueFixes` removes duplicate rows and never includes `DisableAutoUpdate` clubs. In bulk mode it also skips inactive clubs and clubs that are wrong-league under more than one league. The remaining clubs are moved with `updateClubPyramid`.
 
 Exported for tests: `buildNlsIndexes`, `matchNlsClub`, `selectWrongLeagueFixes`, types `NLSClub`, `WrongLeagueCandidate`.
@@ -495,7 +502,8 @@ Leave `tsconfig.json` itself including the tests, so editors and the first pass 
 | `src/lib/generic/api-call.test.ts` | MCP content-block formatting of results and errors |
 | `src/lib/generic/html-extract.test.ts` | Section scoping, sports-table anchor, table exclusions, link resolution, infobox extraction |
 | `src/lib/nls/wiki.test.ts`, `wikipedia.test.ts`, `club-pyramid.test.ts` | NLS wiki CRUD, Wikipedia fetchers, EditClub write-back, GUID encoding in `updateClubPyramid` |
-| `src/lib/nls/club-status.test.ts`, `club-clone.test.ts` | GUID encoding in `setClubInactive` and `cloneClub` |
+| `src/lib/nls/club-status.test.ts`, `club-clone.test.ts` | GUID encoding in `setClubInactive` and `cloneClub`; `cloneClub` reuses an existing club from grouped search results without writing |
+| `src/lib/nls/club-search.test.ts` | `findClubByName`: match inside groups, case-insensitive, no exact match, empty result, path encoding (real `club_search.json` fixture) |
 | `src/lib/nls/config.test.ts` | `clubDetailByGuidUrl`: unchanged URL for a real GUID, single encoded segment for `/`, `?`, `#` |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid`; response validation for the five schema-checked tools (wrong shape → `isError`, unknown fields returned unchanged and in order), using the real-response fixtures in `__fixtures__/` |
 | `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST` |
@@ -504,7 +512,7 @@ Leave `tsconfig.json` itself including the tests, so editors and the first pass 
 | `src/api/server.test.ts` | Startup failure handling (exit when the MCP server is unreachable) |
 | `src/scripts/pyramid-wikipedia.test.ts`, `pyramid-wikipedia-clubs.test.ts` | Season-link resolution, section discovery, club matching, wrong-league selection |
 
-Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, the main flows of `club-clone.ts` and `club-status.ts` (only their GUID encoding is tested), the Playwright scrapers and most smaller scripts.
+Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, the main flows of `club-clone.ts` and `club-status.ts` (only GUID encoding and, for `cloneClub`, the existing-club path are tested), the Playwright scrapers and most smaller scripts.
 
 ## Troubleshooting
 
@@ -530,7 +538,6 @@ This has only been seen when the server and client were started from an automate
 Found while writing this document. Listed here rather than fixed.
 
 - **No authentication on `/mcp/nls`.** It is bound to loopback by default (#28), so anyone with local access, or with network access when `MCP_HTTP_HOST` is widened, can call every tool. That includes `scrape_league_clubs` and the NLS write tools `clone_club` and `set_club_inactive`.
-- **Club search schema mismatch in `club-clone.ts` and `pyramid-wikipedia-clubs.ts`.** Both validate `ClubSearch/{term}` as a flat club array, but the API returns clubs grouped by initial (`[{ Initial, ClubCount, Clubs }]`, see `ClubSearchResultsSchema`). Any search with a match fails validation. `cloneClub` then throws instead of finding the existing club, and `--add-wiki-only` swallows the error and goes on to create the club, so its duplicate check never works.
 - **`get_reference_data` has no data.** The live endpoint answers `204 No Content` with an empty body, so `fetchJson`'s `response.json()` throws and the tool always returns `Error: fetch failed — …`. Its schema only checks for a JSON object or array, because no real payload exists to model.
 - **`ClubFullEntity` is undefined in `NLS.yaml`.** It is referenced by `v2/ClubApi/ClubDetail/{urlFriendlyName}`, which no tool calls.
 - **Shared chat history.** The Web API keeps one `Agent`, so every browser session shares one conversation.
