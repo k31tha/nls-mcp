@@ -483,6 +483,8 @@ Output defaults to `wiki-pyramid-check.csv` (`--output <file>` to change). Write
 
 ## Configuration
 
+Copy `.env.example` to `.env` (gitignored) and fill in `MCP_HTTP_TOKEN` and, for LLM mode, `ANTHROPIC_API_KEY`. The template leaves those two secrets empty and lists every other variable below commented out with its default. `.env` is loaded with `dotenv/config` by `http.ts`, the Web API, the Host and the CLI scripts. Two things don't see it: Claude Code, which reads `.mcp.json`, and the stdio server `nls.ts` (see known gaps).
+
 | Variable | Used by | Default |
 |----------|---------|---------|
 | `ANTHROPIC_API_KEY` | Agent (enables LLM mode) | unset → keyword fallback |
@@ -518,6 +520,7 @@ Leave `tsconfig.json` itself including the tests, so editors and the first pass 
 | `src/lib/nls/club-status.test.ts`, `club-clone.test.ts` | GUID encoding in `setClubInactive` and `cloneClub`; `cloneClub` reuses an existing club from grouped search results without writing |
 | `src/lib/nls/club-search.test.ts` | `findClubByName`: match inside groups, case-insensitive, no exact match, empty result, path encoding (real `club_search.json` fixture) |
 | `src/lib/nls/config.test.ts` | `clubDetailByGuidUrl`: unchanged URL for a real GUID, single encoded segment for `/`, `?`, `#` |
+| `src/env-example.test.ts` | `.env.example` exists, lists every `process.env.X` read by non-test `src/` code (set or commented out), and leaves `ANTHROPIC_API_KEY` and `MCP_HTTP_TOKEN` empty |
 | `src/lib/nls/nls-yaml.test.ts` | `docs/NLS.yaml` defines every `#/components/schemas/…` it references (no dangling `$ref`) |
 | `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid`; response validation for the five schema-checked tools (wrong shape → `isError`, unknown fields returned unchanged and in order), using the real-response fixtures in `__fixtures__/`; `get_reference_data` on a 204 returns the explicit no-data result |
 | `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST`; `bearerAuth` accepts the right token and rejects a missing header, a wrong token, a different-length token and a token without `Bearer` (`401`, `WWW-Authenticate`, JSON-RPC error); every `/mcp/nls` method is guarded; startup exits without `MCP_HTTP_TOKEN` |
@@ -533,7 +536,7 @@ Not covered: the LLM path in `agent.ts`, most of `gateway.ts` (only the HTTP hea
 
 ### HTTP MCP: server exits at startup, or clients get `401 Unauthorized`
 
-- **`MCP_HTTP_TOKEN is required` and exit code 1:** set `MCP_HTTP_TOKEN` in `.env`. Any hard-to-guess value works, e.g. `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+- **`MCP_HTTP_TOKEN is required` and exit code 1:** set `MCP_HTTP_TOKEN` in `.env` (copy `.env.example` if there is no `.env` yet). Any hard-to-guess value works, e.g. `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 - **`401` from the Web API or Host:** they read the same `.env`, so check that it is the same token and was loaded (both import `dotenv/config`).
 - **Claude Code's `nls` server fails to connect:** `.mcp.json` sends `Bearer ${MCP_HTTP_TOKEN}` from Claude Code's own environment, which doesn't read `.env`. Set `MCP_HTTP_TOKEN` as a user environment variable to the same value and restart Claude Code.
 
@@ -559,4 +562,4 @@ This has only been seen when the server and client were started from an automate
 
 Found while writing this document. Listed here rather than fixed.
 
-- None currently open.
+- **The stdio server ignores `.env` and most of the environment.** `nls.ts` doesn't import `dotenv/config`, and the SDK's `StdioClientTransport` starts it with only `getDefaultEnvironment()` (an OS allow-list: `PATH`, `APPDATA`, `USERPROFILE`, …) plus the `env` it is given, which the gateway never passes. So under `pnpm dev:host` (stdio) the NLS tools ignore `NLS_API_BASE_URL`, `WIKIPEDIA_API_URL`, `WIKIPEDIA_WIKI_URL` and `DEBUG`, whether they are set in `.env` or in the shell, and always use the defaults. HTTP mode is unaffected.
