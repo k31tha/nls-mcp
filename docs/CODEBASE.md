@@ -17,6 +17,7 @@ How the code in this repository fits together: each layer, its public surface, t
 - [CLI scripts — `src/scripts/`](#cli-scripts)
 - [Configuration](#configuration)
 - [Testing](#testing)
+- [Troubleshooting](#troubleshooting)
 - [Known gaps and inconsistencies](#known-gaps-and-inconsistencies)
 
 ---
@@ -474,11 +475,25 @@ Vitest; test files sit next to their source (`foo.ts` → `foo.test.ts`). `pnpm 
 
 Not covered: the LLM path in `agent.ts`, `gateway.ts`, `nls.ts`, the request handling in `http.ts`, the `/api/chat` routes, the `club_list` / `clone_club` / `set_club_inactive` / `get_pyramid_wikipedia_section` tools, the main flows of `club-clone.ts` and `club-status.ts` (only their GUID encoding is tested), the Playwright scrapers and most smaller scripts.
 
+## Troubleshooting
+
+### HTTP MCP: `initialize` works, then `tools/list` hangs or fails
+
+**Symptom.** `connect()` to `/mcp/nls` succeeds, but the next request fails:
+- the SDK client's `listTools()` times out with `MCP error -32001: Request timed out`;
+- the Web API never logs `Agent ready`;
+- a raw `fetch` fails with `Response does not match the HTTP/1.1 protocol (Invalid character in chunk size)`.
+
+**Cause: local software, not this repo.** Software on the machine that inspects loopback HTTP traffic (for example antivirus web protection) can rewrite responses to requests carrying an `mcp-protocol-version` header. It removes `content-length` and inserts `transfer-encoding: chunked`, but leaves the body unchunked, so the client can't parse it. `initialize` gets through because MCP clients only send that header after initialising. The server's own output is correct: Node's TCP handle writes a valid `content-length` head.
+
+**How to confirm.** Run a bare `node:http` server and send it the same `POST` twice, with and without `mcp-protocol-version: 2025-03-26`. If only the request with the header comes back with `transfer-encoding: chunked` and no `content-length`, the machine is interfering. Pause the inspecting software's web protection, or exclude `node.exe`, and retry.
+
+**Not a fix.** Switching the transport to JSON responses (`enableJsonResponse`) doesn't help, because JSON responses are rewritten too. The stdio transport (`pnpm dev:host`) is unaffected.
+
 ## Known gaps and inconsistencies
 
 Found while writing this document. Listed here rather than fixed.
 
-- **`tools/list` fails over HTTP.** Found while verifying #28 and present on `main` before it. A `tools/list` POST to `/mcp/nls` gets a malformed response (`Response does not match the HTTP/1.1 protocol (Invalid character in chunk size)`), so the SDK client's `listTools()` times out even though `connect()` succeeds. `initialize` is fine. The Web API calls `listTools()` at startup through `agent.initialize()`, so the web chat is likely affected. Cause not yet identified.
 - **No authentication on `/mcp/nls`.** It is bound to loopback by default (#28), so anyone with local access, or with network access when `MCP_HTTP_HOST` is widened, can call every tool. That includes `scrape_league_clubs` and the NLS write tools `clone_club` and `set_club_inactive`.
 - **Registration API wording.** `CLAUDE.md` describes `server.tool(name, schema, handler)`; the code uses `server.registerTool(name, { description, inputSchema }, handler)`.
 - **Unencoded GUIDs in two scripts.** `pyramid-wikipedia-clubs.ts` (line 391) and `wikipedia-club-check.ts` (lines 428 and 731) still put the club GUID into `ClubFullDetailByGuid/{guid}` without `encodeURIComponent`. Those GUIDs come from NLS's own `ClubList` response, not user input, so the risk is low, but it's inconsistent with the tools (#22) and `src/lib/nls` (#26).
