@@ -129,7 +129,11 @@ describe("bearerAuth", () => {
     const { bearerAuth } = await import("./http.js");
     const res = mockRes();
     const next = vi.fn();
-    bearerAuth(TOKEN)({ headers: authorization === undefined ? {} : { authorization } } as never, res as never, next);
+    bearerAuth(TOKEN)(
+      { method: "POST", path: "/mcp/nls", headers: authorization === undefined ? {} : { authorization } } as never,
+      res as never,
+      next,
+    );
     return { res, next };
   }
 
@@ -154,5 +158,57 @@ describe("bearerAuth", () => {
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.set).toHaveBeenCalledWith("WWW-Authenticate", "Bearer");
     expect(res.json).toHaveBeenCalledWith({ jsonrpc: "2.0", error: { code: -32001, message: "Unauthorized" }, id: null });
+  });
+});
+
+describe("bearerAuth debug logging", () => {
+  let savedDebug: string | undefined;
+
+  afterEach(() => {
+    if (savedDebug === undefined) delete process.env.DEBUG;
+    else process.env.DEBUG = savedDebug;
+    vi.restoreAllMocks();
+  });
+
+  async function logFor(authorization: string | undefined, debug: string | undefined): Promise<string[]> {
+    savedDebug = process.env.DEBUG;
+    if (debug === undefined) delete process.env.DEBUG;
+    else process.env.DEBUG = debug;
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { bearerAuth } = await import("./http.js");
+
+    bearerAuth(TOKEN)(
+      { method: "POST", path: "/mcp/nls", headers: authorization === undefined ? {} : { authorization } } as never,
+      mockRes() as never,
+      vi.fn(),
+    );
+    return errorSpy.mock.calls.map((call) => call.join(" "));
+  }
+
+  it.each([
+    ["the right token", `Bearer ${TOKEN}`, "[bearerAuth] POST /mcp/nls: accepted"],
+    ["no Authorization header", undefined, "[bearerAuth] POST /mcp/nls: rejected — no Authorization header"],
+    ["a non-Bearer header", "Basic abc", "[bearerAuth] POST /mcp/nls: rejected — not a Bearer token"],
+    ["a wrong token", "Bearer wrong-token", "[bearerAuth] POST /mcp/nls: rejected — token mismatch (11 chars)"],
+  ])("with DEBUG=1, logs %s", async (_case, authorization, expected) => {
+    expect(await logFor(authorization, "1")).toEqual([expected]);
+  });
+
+  it("never logs the token value", async () => {
+    const accepted = await logFor(`Bearer ${TOKEN}`, "true");
+    vi.restoreAllMocks();
+    const rejected = await logFor("Bearer wrong-token", "true");
+    const lines = [...accepted, ...rejected];
+
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(line).not.toContain(TOKEN);
+      expect(line).not.toContain("wrong-token");
+    }
+  });
+
+  it("logs nothing when DEBUG is off", async () => {
+    expect(await logFor("Bearer wrong-token", undefined)).toEqual([]);
   });
 });
