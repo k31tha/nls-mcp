@@ -164,7 +164,7 @@ The Host-header check alone doesn't stop another machine, because it can send `H
 - `POST` — stateless: a fresh `McpServer` and `StreamableHTTPServerTransport({ sessionIdGenerator: undefined })` are created per request and closed when the response closes. Unhandled errors return JSON-RPC `-32603`.
 - `GET` / `DELETE` — `405` with JSON-RPC `-32000 "Method not allowed."`.
 
-Adding a tool: see [`src/server/CLAUDE.md`](../src/server/CLAUDE.md). Tools are registered with `server.registerTool(name, { description, inputSchema }, handler)`, where `inputSchema` is a Zod raw shape.
+Adding a tool: see [`src/server/CLAUDE.md`](../src/server/CLAUDE.md) for a worked `registerTool` + `apiCall` example. Tools are registered with `server.registerTool(name, { description, inputSchema }, handler)`, where `inputSchema` is a Zod raw shape (an object of Zod fields, not `z.object(...)`). `CLAUDE.md` and the code-reviewer agent describe the same pattern.
 
 ## MCP tools reference
 
@@ -503,7 +503,6 @@ This has only been seen when the server and client were started from an automate
 Found while writing this document. Listed here rather than fixed.
 
 - **No authentication on `/mcp/nls`.** It is bound to loopback by default (#28), so anyone with local access, or with network access when `MCP_HTTP_HOST` is widened, can call every tool. That includes `scrape_league_clubs` and the NLS write tools `clone_club` and `set_club_inactive`.
-- **Registration API wording.** `CLAUDE.md` describes `server.tool(name, schema, handler)`; the code uses `server.registerTool(name, { description, inputSchema }, handler)`.
 - **Unencoded GUIDs in two scripts.** `pyramid-wikipedia-clubs.ts` (line 391) and `wikipedia-club-check.ts` (lines 428 and 731) still put the club GUID into `ClubFullDetailByGuid/{guid}` without `encodeURIComponent`. Those GUIDs come from NLS's own `ClubList` response, not user input, so the risk is low, but it's inconsistent with the tools (#22) and `src/lib/nls` (#26).
 - **Unvalidated tool responses.** `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail` and `club_detail_by_guid` pass no Zod schema, despite the convention that every external response is validated.
 - **Package manager.** The Host spawns stdio servers through `npx tsx` (`serverPath` in `src/host/app.ts`); the rest of the project uses pnpm. `dev:web` was moved to pnpm in #32.
