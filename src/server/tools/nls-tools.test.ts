@@ -542,3 +542,45 @@ describe("response validation", () => {
     expect(text).toBe(JSON.stringify(response));
   });
 });
+
+describe("get_wikipedia_summary", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("returns the summary for a ClubWikiLink", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ title: "Woking F.C.", extract: "Woking Football Club is a club." }),
+      }),
+    );
+
+    const client = await buildClient();
+    const result = await client.callTool({
+      name: "get_wikipedia_summary",
+      arguments: { page: "https://en.wikipedia.org/wiki/Woking_F.C." },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual({
+      title: "Woking F.C.",
+      extract: "Woking Football Club is a club.",
+      url: "https://en.wikipedia.org/wiki/Woking_F.C.",
+    });
+  });
+
+  it("returns isError when the article does not exist", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: false, status: 404, statusText: "Not Found" }),
+    );
+
+    const client = await buildClient();
+    const result = await client.callTool({ name: "get_wikipedia_summary", arguments: { page: "No such article" } });
+
+    expect(result.isError).toBe(true);
+    expect((result.content as { text: string }[])[0].text).toContain("404");
+  });
+});
