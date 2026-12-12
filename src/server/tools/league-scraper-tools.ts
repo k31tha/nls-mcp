@@ -29,6 +29,19 @@ export async function scrapeClubs(
   }
 }
 
+/** Each club on a National League clubs page is an `a.nlcd__card` linking to the club's own site, with the crest as its image. */
+const NATIONAL_LEAGUE_CARD = "a.nlcd__card";
+
+/**
+ * Maps one card's href and crest alt text (e.g. "AFC Fylde crest") to a club. Cards without
+ * an absolute link or a name are dropped.
+ */
+export function nationalLeagueClub(href: string | null, alt: string | null): ClubEntry | null {
+  const name = (alt ?? "").replace(/\s+crest$/i, "").trim();
+  if (!name || !href?.startsWith("http")) return null;
+  return { name, url: href };
+}
+
 export async function scrapeNationalLeague(url: string): Promise<ClubEntry[]> {
   const browser = await chromium.launch();
   try {
@@ -36,19 +49,15 @@ export async function scrapeNationalLeague(url: string): Promise<ClubEntry[]> {
     await page.goto(url, {
       waitUntil: "networkidle",
     });
-    await page.waitForSelector(".content-card");
+    await page.waitForSelector(NATIONAL_LEAGUE_CARD);
 
-    return await page.$$eval(".content-card", (cards) =>
-      cards
-        .flatMap((card) => {
-          if (card.tagName !== "A") return [];
-          const href = (card as HTMLAnchorElement).getAttribute("href") ?? "";
-          if (!href.startsWith("http")) return [];
-          const name = card.querySelector("img")?.getAttribute("alt")?.trim() ?? "";
-          if (!name) return [];
-          return [{ name, url: href }];
-        }),
+    const cards = await page.$$eval(NATIONAL_LEAGUE_CARD, (els) =>
+      els.map((el) => ({
+        href: el.getAttribute("href"),
+        alt: el.querySelector("img")?.getAttribute("alt") ?? null,
+      })),
     );
+    return cards.flatMap(({ href, alt }) => nationalLeagueClub(href, alt) ?? []);
   } finally {
     await browser.close();
   }
