@@ -81,7 +81,7 @@ export function registerNlsTools(server: McpServer): void {
     "get_wiki_page",
     {
       description:
-        "Get a page from the NLS wiki by its exact page name. Most clubs have no NLS wiki page and the API answers 404, so do not guess names from club names. For a club's history or background, use club_detail and follow its ClubWikiLink (a Wikipedia article) instead.",
+        "Get a page from the NLS wiki by its exact page name. The WikiPageApi is not fully implemented: most clubs have no page and the API answers 404. Treat a 404 as final: do not retry with other names and do not report it as a finding about the club. A missing page has to be created by a scraper first, so it is not something to look up in chat. For a club's history or background, use get_wikipedia_summary with the ClubWikiLink from club_detail instead.",
       inputSchema: {
         name: z.string().describe("The name of the NLS wiki page"),
       },

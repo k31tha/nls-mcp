@@ -106,6 +106,8 @@ pnpm pyramid-wikipedia-clubs -- --fix-wrong-league --bulk # reassign without pro
 
 `docs/NLS.yaml` is the OpenAPI spec for the upstream NLS REST API — the contract that `src/lib/nls/` and `src/server/tools/nls-tools.ts` call against. Check it when adding new tools or tracing a data shape back to its source endpoint.
 
+The NLS `WikiPageApi` routes (`v3/WikiPageApi/WikiPages`) are not fully implemented, so don't rely on them: most clubs have no NLS wiki page and a lookup returns 404. If a page doesn't exist, a scraper has to create it first (see `src/lib/nls/wiki.ts` and the `wiki` script). For club history, use `club_detail` → `ClubWikiLink` → `get_wikipedia_summary` instead.
+
 ## Key Conventions
 
 - ES modules throughout (`"type": "module"` in package.json); use `.js` extensions in imports even for `.ts` source files.
