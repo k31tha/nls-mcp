@@ -80,7 +80,8 @@ export function registerNlsTools(server: McpServer): void {
   server.registerTool(
     "get_wiki_page",
     {
-      description: "Get the NLS wiki page for a club or entity by name.",
+      description:
+        "Get a page from the NLS wiki by its exact page name. Most clubs have no NLS wiki page and the API answers 404, so do not guess names from club names. For a club's history or background, use club_detail and follow its ClubWikiLink (a Wikipedia article) instead.",
       inputSchema: {
         name: z.string().describe("The name of the NLS wiki page"),
       },
@@ -117,7 +118,8 @@ export function registerNlsTools(server: McpServer): void {
   server.registerTool(
     "club_detail",
     {
-      description: "Get full details for a club by its URL-friendly name.",
+      description:
+        "Get full details for a club by its URL-friendly name (the UrlFriendlyName from club_search, e.g. \"woking\"). Includes ClubWikiLink, a Wikipedia article, and social links: the source for a club's history or background.",
       inputSchema: {
         urlFriendlyName: z.string().describe("The URL-friendly name of the club"),
       },
@@ -133,7 +135,8 @@ export function registerNlsTools(server: McpServer): void {
   server.registerTool(
     "club_detail_by_guid",
     {
-      description: "Get full details for a club by its GUID.",
+      description:
+        "Get full details for a club by its GUID. Includes ClubWikiLink, a Wikipedia article, and social links: the source for a club's history or background.",
       inputSchema: {
         guid: z.string().describe("The GUID of the club"),
       },
