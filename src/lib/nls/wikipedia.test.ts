@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fetchWikipediaPage, fetchWikipediaHtml } from "./wikipedia.js";
+import { fetchWikipediaPage, fetchWikipediaHtml, fetchWikipediaSummary, wikipediaTitleFromInput } from "./wikipedia.js";
 
 const mockFetch = (ok: boolean, data?: unknown, status = 200, statusText = "OK") =>
   vi.fn().mockResolvedValue({ ok, status, statusText, json: async () => data });
@@ -104,5 +104,43 @@ describe("fetchWikipediaHtml", () => {
     vi.stubGlobal("fetch", mockFetchText(false, "", 404, "Not Found"));
 
     await expect(fetchWikipediaHtml("Nonexistent FC")).rejects.toThrow("Nonexistent FC");
+  });
+});
+
+describe("wikipediaTitleFromInput", () => {
+  it("takes the title from an article URL and decodes it", () => {
+    expect(wikipediaTitleFromInput("https://en.wikipedia.org/wiki/Woking_F.C.")).toBe("Woking_F.C.");
+    expect(wikipediaTitleFromInput("https://en.wikipedia.org/wiki/AFC_Fylde%27s")).toBe("AFC_Fylde's");
+  });
+
+  it("passes an article title through, trimmed", () => {
+    expect(wikipediaTitleFromInput("  Woking F.C. ")).toBe("Woking F.C.");
+  });
+
+  it("does not treat a URL on another host as an article URL", () => {
+    expect(wikipediaTitleFromInput("https://example.com/wiki/Woking_F.C.")).toBe("https://example.com/wiki/Woking_F.C.");
+  });
+});
+
+describe("fetchWikipediaSummary", () => {
+  it("returns title, extract and article URL for a ClubWikiLink", async () => {
+    const fetchSpy = mockFetch(true, { title: "Woking F.C.", extract: "Woking Football Club is a professional club." });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const result = await fetchWikipediaSummary("https://en.wikipedia.org/wiki/Woking_F.C.");
+
+    expect(result).toEqual({
+      title: "Woking F.C.",
+      extract: "Woking Football Club is a professional club.",
+      url: "https://en.wikipedia.org/wiki/Woking_F.C.",
+    });
+    const [url] = fetchSpy.mock.calls[0] as [string];
+    expect(url).toMatch(/\/page\/summary\/Woking_F\.C\.$/);
+  });
+
+  it("throws with the status and title on a non-OK response", async () => {
+    vi.stubGlobal("fetch", mockFetch(false, undefined, 404, "Not Found"));
+
+    await expect(fetchWikipediaSummary("Nonexistent FC")).rejects.toThrow('404 Not Found for "Nonexistent FC"');
   });
 });

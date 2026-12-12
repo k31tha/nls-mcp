@@ -12,7 +12,7 @@ import {
 } from "../../lib/nls/schemas.js";
 import { cloneClub } from "../../lib/nls/club-clone.js";
 import { setClubInactive } from "../../lib/nls/club-status.js";
-import { fetchWikipediaPageHtml, extractWikipediaSection } from "../../lib/nls/wikipedia.js";
+import { fetchWikipediaPageHtml, fetchWikipediaSummary, extractWikipediaSection } from "../../lib/nls/wikipedia.js";
 
 const ClubSchema = z.object({
   ClubID: z.number(),
@@ -119,7 +119,7 @@ export function registerNlsTools(server: McpServer): void {
     "club_detail",
     {
       description:
-        "Get full details for a club by its URL-friendly name (the UrlFriendlyName from club_search, e.g. \"woking\"). Includes ClubWikiLink, a Wikipedia article, and social links: the source for a club's history or background.",
+        "Get full details for a club by its URL-friendly name (the UrlFriendlyName from club_search, e.g. \"woking\"). Includes ClubWikiLink, a Wikipedia article, and social links: pass ClubWikiLink to get_wikipedia_summary for a club's history or background.",
       inputSchema: {
         urlFriendlyName: z.string().describe("The URL-friendly name of the club"),
       },
@@ -136,7 +136,7 @@ export function registerNlsTools(server: McpServer): void {
     "club_detail_by_guid",
     {
       description:
-        "Get full details for a club by its GUID. Includes ClubWikiLink, a Wikipedia article, and social links: the source for a club's history or background.",
+        "Get full details for a club by its GUID. Includes ClubWikiLink, a Wikipedia article, and social links: pass ClubWikiLink to get_wikipedia_summary for a club's history or background.",
       inputSchema: {
         guid: z.string().describe("The GUID of the club"),
       },
@@ -229,6 +229,31 @@ export function registerNlsTools(server: McpServer): void {
       } catch (error) {
         return {
           content: [{ type: "text", text: `Error: ${error instanceof Error ? error.message : String(error)}` }],
+          isError: true,
+        };
+      }
+    },
+  );
+
+  server.registerTool(
+    "get_wikipedia_summary",
+    {
+      description:
+        "Get the lead-section summary of a Wikipedia article: title, extract and article URL. Use it for a club's history or background: pass the ClubWikiLink from club_detail (a full en.wikipedia.org/wiki/... URL) or an article title such as \"Woking F.C.\".",
+      inputSchema: {
+        page: z
+          .string()
+          .min(1)
+          .describe("A Wikipedia article URL (e.g. a club's ClubWikiLink) or an article title"),
+      },
+    },
+    async ({ page }) => {
+      try {
+        const summary = await fetchWikipediaSummary(page);
+        return { content: [{ type: "text", text: JSON.stringify(summary) }] };
+      } catch (err) {
+        return {
+          content: [{ type: "text", text: `Error: ${err instanceof Error ? err.message : String(err)}` }],
           isError: true,
         };
       }
