@@ -106,7 +106,7 @@ flowchart LR
 | Host (stdio) → `nls.ts` | None: a child process over stdin/stdout | `stdioServerEnv()` forwards config only; secrets stay in the Host | — |
 | Agent (in the Web API or Host) → Anthropic API | `x-api-key: <ANTHROPIC_API_KEY>` | The Anthropic SDK reads `ANTHROPIC_API_KEY`; unset means keyword fallback and no call | Anthropic |
 | MCP server or CLI scripts → NLS REST API | None. `fetchJson` sends only `Accept` and `Content-Type`, including on the write endpoints (`AddClub`, `EditClub`, `AddClubSocial`) | — | — (see known gaps and [`NLS-API-AUTH.md`](NLS-API-AUTH.md)) |
-| MCP server → Wikipedia | None; article HTML fetches send a browser `User-Agent` | `wikipedia.ts` | — |
+| MCP server → Wikipedia | None; article HTML fetches send a browser `User-Agent` and summary fetches send `nls-mcp` | `wikipedia.ts` | — |
 | MCP server → league websites | None (headless Chromium) | `league-scraper-tools.ts` | — |
 
 `MCP_HTTP_TOKEN` is the only secret that crosses a process boundary inside the system. `ANTHROPIC_API_KEY` goes only from the process running the Agent to Anthropic.
@@ -196,7 +196,7 @@ If two servers expose the same tool name, the server added last wins the route.
 <a id="mcp-servers"></a>
 ## MCP servers — `src/server/`
 
-Both entry points create an `McpServer({ name: "nls", version: "1.0.0" })` with `registerNlsTools` and `registerLeagueScraperTools`, so stdio and HTTP clients see the same 13 tools.
+Both entry points create an `McpServer({ name: "nls", version: "1.0.0" })` with `registerNlsTools` and `registerLeagueScraperTools`, so stdio and HTTP clients see the same 14 tools.
 
 | File | Transport |
 |------|-----------|
@@ -249,6 +249,7 @@ All handlers return `{ content: [{ type: "text", text }] }`; failures set `isErr
 | `search_pyramids` | optional `pyramidId`, `leagueName`, `leagueUrl`, `pyramidStep`, `wikipedia` | `GET v3/PyramidApi/Pyramids?…` (only supplied filters are sent) | `PyramidLeagueClubSchema[]` |
 | `clone_club` | `sourceClubGuid`, `newClubName`, optional `wikiUrl`, `pyramidId` | via [`cloneClub`](#club-clonets) | — |
 | `set_club_inactive` | `guid` | via [`setClubInactive`](#club-statusts) | — |
+| `get_wikipedia_summary` | `page: string` (article title, or an article URL such as a club's `ClubWikiLink`) | Wikipedia REST `page/summary/{title}` via [`fetchWikipediaSummary`](#nlswikipediats) | Returns `{ title, extract, url }`; a missing article is an `isError` result. Use it for club history: NLS has no wiki page for most clubs, and `get_wiki_page` 404s |
 | `get_pyramid_wikipedia_section` | optional `pyramidId`, `leagueName` | `v3/PyramidApi/Pyramids`, takes the **first** match, fetches its `wikipedia` article and runs `extractWikipediaSection(html, wikiPageSection)` | Returns `{ league, wikipedia, wikiPageSection, clubs, paragraphs, tableRows }` |
 
 Path parameters in this table (`{name}`, `{term}`, `{urlFriendlyName}`, `{guid}`) go through `encodeURIComponent`, so input such as `fc halifax/town?x=1` is sent as one path segment rather than splitting into extra segments, a query string or a fragment. The `src/lib/nls` functions behind `clone_club` and `set_club_inactive` (`cloneClub`, `setClubInactive`, `updateClubPyramid`) encode the club GUID in their `ClubFullDetailByGuid/{guid}` requests the same way, as do the CLI scripts through [`clubDetailByGuidUrl`](#nlsconfigts).
@@ -380,6 +381,7 @@ Re-exports the `html-extract` helpers and adds fetchers. Each throws `Error("Wik
 | Function | Source |
 |----------|--------|
 | `fetchWikipediaPage(name)` | REST `page/summary` → `extract` text |
+| `fetchWikipediaSummary(input)` | REST `page/summary` → `{ title, extract, url }`. `input` is a title or a `wikipedia.org/wiki/…` URL; `wikipediaTitleFromInput` takes only the title from a URL, so the request always goes to `WIKIPEDIA_API_URL`. Sends `User-Agent: nls-mcp` |
 | `fetchWikipediaHtml(name)` | REST `page/html` (Parsoid HTML) |
 | `fetchWikipediaPageHtml(name)` | `${WIKIPEDIA_WIKI_URL}/{name}` — the rendered article, sent with a browser `User-Agent` |
 | `fetchWikipediaPageHtmlByUrl(url)` | Same, for a full URL |
@@ -572,13 +574,13 @@ Leave `tsconfig.json` itself including the tests, so editors and the first pass 
 | `src/lib/generic/fetch-json.test.ts` | Headers, body encoding, `HttpError`, schema parsing, 204 returned as `null` without parsing the body |
 | `src/lib/generic/api-call.test.ts` | MCP content-block formatting of results and errors |
 | `src/lib/generic/html-extract.test.ts` | Section scoping, sports-table anchor, table exclusions, link resolution, infobox extraction |
-| `src/lib/nls/wiki.test.ts`, `wikipedia.test.ts`, `club-pyramid.test.ts` | NLS wiki CRUD, Wikipedia fetchers, EditClub write-back, GUID encoding in `updateClubPyramid` |
+| `src/lib/nls/wiki.test.ts`, `wikipedia.test.ts`, `club-pyramid.test.ts` | NLS wiki CRUD, Wikipedia fetchers (including `fetchWikipediaSummary` and URL-to-title extraction), EditClub write-back, GUID encoding in `updateClubPyramid` |
 | `src/lib/nls/club-status.test.ts`, `club-clone.test.ts` | GUID encoding in `setClubInactive` and `cloneClub`; `cloneClub` reuses an existing club from grouped search results without writing |
 | `src/lib/nls/club-search.test.ts` | `findClubByName`: match inside groups, case-insensitive, no exact match, empty result, path encoding (real `club_search.json` fixture) |
 | `src/lib/nls/config.test.ts` | `clubDetailByGuidUrl`: unchanged URL for a real GUID, single encoded segment for `/`, `?`, `#` |
 | `src/env-example.test.ts` | `.env.example` exists, lists every `process.env.X` read by non-test `src/` code (set or commented out), and leaves `ANTHROPIC_API_KEY` and `MCP_HTTP_TOKEN` empty |
 | `src/lib/nls/nls-yaml.test.ts` | `docs/NLS.yaml` defines every `#/components/schemas/…` it references (no dangling `$ref`) |
-| `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid`; response validation for the five schema-checked tools (wrong shape → `isError`, unknown fields returned unchanged and in order), using the real-response fixtures in `__fixtures__/`; `get_reference_data` on a 204 returns the explicit no-data result |
+| `src/server/tools/nls-tools.test.ts` | Read-only tools: `get_pyramid`, `get_wiki_page`, `get_reference_data`, `club_search`, `club_detail`, `club_detail_by_guid`, `search_pyramids`, `get_wikipedia_summary`; path-segment encoding for `get_wiki_page`, `club_detail` and `club_detail_by_guid`; response validation for the five schema-checked tools (wrong shape → `isError`, unknown fields returned unchanged and in order), using the real-response fixtures in `__fixtures__/`; `get_reference_data` on a 204 returns the explicit no-data result |
 | `src/server/http.test.ts` | `createNlsServer()` registers both the NLS and league scraper tools (Express app stubbed, in-memory MCP client); `createMcpExpressApp` and `app.listen` get the same host, `127.0.0.1` by default or `MCP_HTTP_HOST`; `bearerAuth` accepts the right token and rejects a missing header, a wrong token, a different-length token and a token without `Bearer` (`401`, `WWW-Authenticate`, JSON-RPC error); every `/mcp/nls` method is guarded; startup exits without `MCP_HTTP_TOKEN`; with `DEBUG` on, each check outcome is logged, the token never appears, and nothing is logged with `DEBUG` off |
 | `src/client/gateway.test.ts` | `mcpHttpAuthHeaders`; `addHttpServer` passes `headers` and `addServer` passes `env` to their transports (SDK client and transports mocked) |
 | `src/host/app.test.ts` | `serverPath`: `pnpm exec tsx` for TypeScript sources, `node` for builds; `stdioServerEnv` forwards the four NLS variables and omits unset ones and secrets; `main` passes that `env` to `addServer` (gateway and agent mocked, since `app.ts` runs `main()` on import) |
@@ -607,10 +609,10 @@ Not covered: the LLM path in `agent.ts`, most of `gateway.ts` (only the HTTP hea
 
 **Cause: the environment the processes run in, not this repo.** Responses to requests carrying an `mcp-protocol-version` header were rewritten on their way between the server and the client: `content-length` removed, `transfer-encoding: chunked` inserted, the body left unchunked, so the client couldn't parse it. `initialize` gets through because MCP clients only send that header after initialising. The server's own output is correct: Node's TCP handle writes a valid `content-length` head.
 
-This has only been seen when the server and client were started from an automated agent's shell (Claude Code's Bash tool), including with its sandbox disabled. On the same machine, with the same software running, `pnpm dev:server:http` plus `pnpm dev:api` started from a normal terminal worked (`Agent ready with 13 tools`). Exactly what rewrites the traffic in that environment hasn't been identified.
+This has only been seen when the server and client were started from an automated agent's shell (Claude Code's Bash tool), including with its sandbox disabled. On the same machine, with the same software running, `pnpm dev:server:http` plus `pnpm dev:api` started from a normal terminal worked (`Agent ready with 14 tools`). Exactly what rewrites the traffic in that environment hasn't been identified.
 
 **How to confirm.**
-1. Start `pnpm dev:server:http` and `pnpm dev:api` from your own terminal. If the API logs `Agent ready with 13 tools`, the code is fine; distrust results from the environment that failed.
+1. Start `pnpm dev:server:http` and `pnpm dev:api` from your own terminal. If the API logs `Agent ready with 14 tools`, the code is fine; distrust results from the environment that failed.
 2. To show the rewriting directly in the failing environment, run a bare `node:http` server there and send it the same `POST` twice, with and without `mcp-protocol-version: 2025-03-26`. If only the request with the header comes back with `transfer-encoding: chunked` and no `content-length`, that environment is interfering.
 
 **Not a fix.** Switching the transport to JSON responses (`enableJsonResponse`) doesn't help, because JSON responses were rewritten too. The stdio transport (`pnpm dev:host`) is unaffected.
