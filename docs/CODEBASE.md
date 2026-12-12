@@ -265,7 +265,7 @@ Both tools launch headless Chromium through Playwright, wait for `networkidle`, 
 | Tool | Input | Returns |
 |------|-------|---------|
 | `scrape_league_clubs` | `url` (URL), `selector` (CSS), `attribute` (default `"textContent"`) | `{ name, url }[]` — `name` is the text or named attribute; `url` is the element's `href` if it is an `<a>`, else its first descendant `<a>`, else `null` |
-| `get_national_league_clubs` | `url` (e.g. `https://www.thenationalleague.org.uk/clubs/national`) | `{ url, clubs }` — clubs from `a.content-card` elements with absolute `href`, name taken from the card image's `alt` |
+| `get_national_league_clubs` | `url` (e.g. `https://www.thenationalleague.org.uk/clubs/national`) | `{ url, clubs }` — clubs from `a.nlcd__card` elements with absolute `href`; the name is the card image's `alt` without its trailing " crest" (`nationalLeagueClub`). The site's earlier `.content-card` markup no longer exists |
 
 The exported helpers `scrapeClubs(pageUrl, selector, attribute)` and `scrapeNationalLeague(url)` are reused by `src/scripts/league-scraper.ts`. More detail: [`src/server/tools/LEAGUE-SCRAPER.md`](../src/server/tools/LEAGUE-SCRAPER.md).
 

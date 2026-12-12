@@ -57,21 +57,27 @@ selector: "div.club", attribute: "data-club-name"
 
 ### `get_national_league_clubs` — bespoke
 
-Scrapes the [National League](https://www.thenationalleague.org.uk) website for one of its three competitions.
+Scrapes a clubs page on the [National League](https://www.thenationalleague.org.uk) website. Each club on those pages is an `a.nlcd__card` linking to the club's own site, with the crest as its image; the name is the crest's `alt` text without the trailing " crest".
 
 | Input | Type | Required | Description |
 |-------|------|----------|-------------|
-| `competition` | `national` \| `north` \| `south` | no | Competition to fetch (default: `national`) |
+| `url` | string (URL) | yes | The clubs page to scrape, one per competition |
 
-**Output:** `{ competition: string, clubs: { name: string, url: string \| null }[] }`
+**Output:** `{ url: string, clubs: { name: string, url: string }[] }`. `url` echoes the page scraped. Each club `url` is the club's own website, and cards without a name or an absolute link are dropped.
 
-**Examples:**
+**Pages:**
 
 ```
-competition: "national"   // National League (step 5)
-competition: "north"      // National League North (step 6)
-competition: "south"      // National League South (step 6)
+https://www.thenationalleague.org.uk/clubs/national   // National League (step 5)
+https://www.thenationalleague.org.uk/clubs/north      // National League North (step 6)
+https://www.thenationalleague.org.uk/clubs/south      // National League South (step 6)
 ```
+
+For a league in the pyramid data, pass its `websiteClubsPage` from `search_pyramids`. Each page currently lists 24 clubs.
+
+The `league-scraper` script builds these URLs for you: `pnpm league-scraper -- --method national-league --competition north`. The `competition` choice belongs to the script; the tool takes only the URL.
+
+If the tool times out waiting for `a.nlcd__card`, the site's markup has changed again. The selector and the name rule are in `scrapeNationalLeague` and `nationalLeagueClub` in `league-scraper-tools.ts`.
 
 ---
 
