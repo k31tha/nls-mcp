@@ -386,6 +386,32 @@ Re-exports the `html-extract` helpers and adds fetchers. Each throws `Error("Wik
 | `fetchWikipediaPageHtml(name)` | `${WIKIPEDIA_WIKI_URL}/{name}` — the rendered article, sent with a browser `User-Agent` |
 | `fetchWikipediaPageHtmlByUrl(url)` | Same, for a full URL |
 
+### `wikiPageSection` — what NLS stores and which page it is for
+
+Each `PyramidApi/Pyramids` record has a `wikipedia` article title and a `wikiPageSection` string that says where that article lists the league's clubs. `extractWikipediaSection` reads the string in one of two ways (see [`generic/html-extract.ts`](#generichtml-extractts)). Checked on 2026-12-12 against all 51 records:
+
+| Kind | Count | Example | What it matches today |
+|------|-------|---------|-----------------------|
+| CSS selector | 43 (step 1: 1, step 2: 2, step 3: 4, step 4: 8, step 5: 13, step 6: 15) | `#mw-content-text > div.mw-content-ltr.mw-parser-output > table:nth-child(39) > tbody > tr:nth-child(n+2) > td:nth-child(1) > a` | Nothing, on the league's main article or on its 2026–27 season article |
+| Section id | 6 | `Stadia_and_locations` | Not on any main article. On the season article for 4 of the 6; 1 is missing there and 1 has no season link |
+| Empty | 2 | — | — |
+
+**Which page each kind is for**
+
+- **Selectors target the main article** (`wikipedia`, e.g. `National_League_(division)`). They address the article body by position (`div.mw-parser-output > table:nth-child(N)`). That layout no longer exists: the page now wraps its content in `<section>` elements, so `div.mw-parser-output` has about a dozen children and none is a club table. The selectors were presumably captured before that change; the repo can't prove it.
+- **Section ids target season articles** (e.g. `2026–27_National_League`). A league's main article has no stadium section, and a season article does. The ids are the same kind of value that `pyramid-wikipedia` writes into the `Section` column of `pyramid-wikipedia.csv`.
+
+**Which code reads which page**
+
+| Code | Page | Uses the stored `wikiPageSection` |
+|------|------|------------------------------------|
+| `get_pyramid_wikipedia_section` tool | Main article | Always, as given. It returns `{ clubs: [], paragraphs: [], tableRows: [] }` as a success when a selector matches nothing |
+| `wikipedia-section`, `wikipedia-check`, `wikipedia-club-check` | Main article (`league.wikipedia`) | Always. `wikipedia-check` flags a league as stale when it yields 0 clubs. `wikipedia-fix` tries other `nth-child` numbers, which can't help when the structure itself changed |
+| `pyramid-wikipedia` | Season article | Last resort only, after heading discovery (stadia, then division name). It only needs the field to be non-empty |
+| `pyramid-wikipedia-clubs` | Season article | Never. It reads the discovered id from the CSV `Section` column |
+
+So the season-based scripts work without the stored selectors (24 clubs each for the three National League competitions in the Dec 2 CSV), while everything that reads the main article with the stored value is empty for the 43 selector leagues.
+
 ### `nls/wiki.ts` — NLS wiki pages
 
 Endpoint `v3/WikiPageApi/WikiPages`. Responses are validated with `WikiPageSchema` from [`schemas.ts`](#nlsschemasts): `WikiPage { WikiPageID, WikiPageName, WikiContent, CreatedDate, ModifiedDate }` (passthrough).
@@ -622,3 +648,4 @@ This has only been seen when the server and client were started from an automate
 Found while writing this document. Listed here rather than fixed.
 
 - **NLS REST API calls carry no credentials.** `fetchJson` sends only `Accept` and `Content-Type`, and that includes the write endpoints (`v2/ClubApi/AddClub`, `EditClub`, `AddClubSocial`). So whoever can reach the API can change club data, and there is nowhere to configure a credential if the API starts requiring one. Whether the upstream API is meant to be open needs confirming with its owners. [`NLS-API-AUTH.md`](NLS-API-AUTH.md) proposes a fix: a machine-to-machine API key per client, required by the NLS API on its write endpoints and sent by this repo on NLS requests only.
+- **Stored `wikiPageSection` selectors match nothing.** 43 of 51 leagues store an `nth-child` CSS selector written for the old main-article layout; none matches the main article or the season article now. `get_pyramid_wikipedia_section` and the main-article scripts return empty results for them without an error, because an extraction with no matches is not a failure. Either update the values in NLS to stable ones (for example `table.wikitable`, or a season-article heading id) or have the tool use the season-article discovery that `pyramid-wikipedia` already does. See [`wikiPageSection`](#wikipagesection--what-nls-stores-and-which-page-it-is-for).
