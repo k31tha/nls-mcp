@@ -48,7 +48,9 @@ describe("createNlsServer", () => {
 
     expect(names).toEqual(expect.arrayContaining(["scrape_league_clubs", "get_national_league_clubs"]));
     expect(names).toEqual(expect.arrayContaining(["club_list", "search_pyramids"]));
-  });
+    // This is the first test to import http.js, which pulls in every tool module (SDK, zod, playwright).
+    // That cold import takes ~3s alone and over 5s when the whole suite runs in parallel.
+  }, 30_000);
 });
 
 describe("http server bootstrap", () => {
