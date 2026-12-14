@@ -37,6 +37,7 @@ export interface SyncArgs {
   /** Most pages to create or update in one run; null = no cap. */
   limit: number | null;
   rebuildClubs: boolean;
+  refreshLinks: boolean;
   debug: boolean;
 }
 
@@ -56,6 +57,7 @@ Without --yes nothing is written: the run only lists what it would do.
   --delay-ms <n>                       gap between Wikipedia requests (default 1000)
   --min-length <n>                     reject pages shorter than this (default 20000)
   --limit <n>                          create or update at most n pages this run; the rest wait for the next run
+  --refresh-links                      re-read every club's Wikipedia link from NLS instead of using the cached one
   --rebuild-clubs                      rebuild missing club state from the stored page instead of re-downloading
   --debug                              verbose fetch logging
 
@@ -103,6 +105,7 @@ export function parseArgs(argv: string[]): SyncArgs {
     minLength: number("--min-length", 20_000),
     limit: value("--limit") === null ? null : positiveInteger("--limit", value("--limit")!),
     rebuildClubs: argv.includes("--rebuild-clubs"),
+    refreshLinks: argv.includes("--refresh-links"),
     debug: argv.includes("--debug"),
   };
 }
@@ -165,11 +168,13 @@ const StateSchema = z.object({
   pages: z.record(z.string(), StateEntrySchema),
   /** "<season>|<league title>" → season article found, so title discovery is not repeated. */
   seasonTitles: z.record(z.string(), z.object({ title: z.string(), season: z.string() })),
+  /** club GUID → the ClubWikiLink NLS had (null = none), so a rerun does not re-read every club. */
+  clubLinks: z.record(z.string(), z.object({ link: z.string().nullable() })).default({}),
 });
 export type SyncState = z.infer<typeof StateSchema>;
 export type StateEntry = z.infer<typeof StateEntrySchema>;
 
-export const emptyState = (): SyncState => ({ pages: {}, seasonTitles: {} });
+export const emptyState = (): SyncState => ({ pages: {}, seasonTitles: {}, clubLinks: {} });
 
 export function loadState(path = STATE_FILE): SyncState {
   if (!existsSync(path)) return emptyState();
@@ -372,7 +377,67 @@ async function loadLeagues(): Promise<LeagueRef[]> {
     .map((l) => ({ leagueName: l.leagueName, wikipedia: l.wikipedia as string }));
 }
 
-async function loadClubItems(args: SyncArgs, report: Report): Promise<SyncItem[]> {
+export interface ClubToResolve {
+  ClubName: string;
+  ClubGuid: string;
+}
+
+export interface ResolveClubsOptions {
+  /** Ignore cached links and read every club again. */
+  refresh: boolean;
+  /** Reads a club's ClubWikiLink from NLS. */
+  fetchLink: (guid: string) => Promise<string | null>;
+  /** Called after every `saveEvery` newly read clubs and at the end, so an interrupted run keeps its progress. */
+  save?: () => void;
+  saveEvery?: number;
+  log?: (line: string) => void;
+}
+
+/**
+ * Turns clubs into sync items using each club's Wikipedia link. Links come from `cache` when present
+ * (club detail needs one NLS request per club); anything read is added to it. A club whose read
+ * fails is reported and not cached, so the next run tries it again.
+ */
+export async function resolveClubItems(
+  clubs: ClubToResolve[],
+  cache: SyncState["clubLinks"],
+  report: Report,
+  options: ResolveClubsOptions,
+): Promise<SyncItem[]> {
+  const { refresh, fetchLink, save, saveEvery = 100, log } = options;
+  const items: SyncItem[] = [];
+  let read = 0;
+  for (const club of clubs) {
+    try {
+      let cached = refresh ? undefined : cache[club.ClubGuid];
+      if (!cached) {
+        cached = { link: await fetchLink(club.ClubGuid) };
+        cache[club.ClubGuid] = cached;
+        read++;
+        if (read % saveEvery === 0) {
+          save?.();
+          log?.(`  read ${read} club links from NLS (${clubs.length} clubs in scope)...`);
+        }
+      }
+      if (!cached.link) {
+        report.noLink++;
+        continue;
+      }
+      const parsed = clubTitleFromLink(cached.link);
+      if ("odd" in parsed) {
+        report.oddLinks.push(`${club.ClubName}: ${cached.link} (${parsed.odd})`);
+        continue;
+      }
+      items.push({ name: parsed.title, wikipediaTitle: parsed.title, kind: "club" });
+    } catch (err) {
+      report.failures.push(`club ${club.ClubName}: ${errorMessage(err)}`);
+    }
+  }
+  if (read > 0) save?.();
+  return items;
+}
+
+async function loadClubItems(args: SyncArgs, report: Report, state: SyncState): Promise<SyncItem[]> {
   const list = await fetchJson(`${NLS_API.v2}/ClubApi/ClubList`, undefined, ClubListSchema);
   let clubs = list.filter((c) => c.Active && c.ClubGuid);
   let narrowed = false;
@@ -386,24 +451,17 @@ async function loadClubItems(args: SyncArgs, report: Report): Promise<SyncItem[]
       narrowed = true;
     }
   }
-  const items: SyncItem[] = [];
-  for (const club of clubs) {
-    try {
-      const detail = await fetchJson(clubDetailByGuidUrl(club.ClubGuid!), undefined, ClubFullDetailSchema);
-      if (!detail.ClubWikiLink) {
-        report.noLink++;
-        continue;
-      }
-      const parsed = clubTitleFromLink(detail.ClubWikiLink);
-      if ("odd" in parsed) {
-        report.oddLinks.push(`${club.ClubName}: ${detail.ClubWikiLink} (${parsed.odd})`);
-        continue;
-      }
-      items.push({ name: parsed.title, wikipediaTitle: parsed.title, kind: "club" });
-    } catch (err) {
-      report.failures.push(`club ${club.ClubName}: ${errorMessage(err)}`);
-    }
-  }
+  const items = await resolveClubItems(
+    clubs.map((c) => ({ ClubName: c.ClubName, ClubGuid: c.ClubGuid! })),
+    state.clubLinks,
+    report,
+    {
+      refresh: args.refreshLinks,
+      fetchLink: async (guid) => (await fetchJson(clubDetailByGuidUrl(guid), undefined, ClubFullDetailSchema)).ClubWikiLink ?? null,
+      save: () => saveState(state),
+      log: (line) => console.log(line),
+    },
+  );
   if (!args.club || narrowed) return items;
   const wanted = clubTitleFromLink(args.club);
   const title = "title" in wanted ? wanted.title : args.club;
@@ -412,7 +470,7 @@ async function loadClubItems(args: SyncArgs, report: Report): Promise<SyncItem[]
   return matching;
 }
 
-interface Report {
+export interface Report {
   noLink: number;
   oddLinks: string[];
   failures: string[];
@@ -446,7 +504,7 @@ async function main() {
 
   const items: SyncItem[] = [];
   if (kinds.leagues) for (const l of leagues) items.push({ name: l.wikipedia, wikipediaTitle: l.wikipedia, kind: "league" });
-  if (kinds.clubs) items.push(...(await loadClubItems(args, report)));
+  if (kinds.clubs) items.push(...(await loadClubItems(args, report, state)));
 
   let seasonsNotFound = 0;
   if (kinds.seasons) {
