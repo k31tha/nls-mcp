@@ -193,3 +193,16 @@ Most runs should change nothing because of the revision check.
 - Authentication for the NLS write endpoints (see `docs/NLS-API-AUTH.md`).
 - Exposing the stored pages through new MCP tools.
 - Renaming existing rows (for example merging the hyphen duplicate); the sync reports them, a manual cleanup removes them.
+
+## Phase 1 findings (2026-12-14)
+
+Read-only: GETs against production NLS and the Wikipedia Action API. Nothing was written.
+
+- **API shape.** `docs/NLS.yaml` gives `WikiPageApiEntity` with `WikiPageID`, `WikiPageName`, `WikiContent` (GET, read-only), `WikiContentBase64` (write only), `CreatedDate`, `ModifiedDate`. It states no column type and no size limit. `createWikiPage` and `updateWikiPage` already send base64 content. Whether a POST sets `ModifiedDate` is not in the spec and was not tested.
+- **Not tested: pages over 363K characters.** The only way to test is to write to production (the writes are unauthenticated and no non-production base URL is known). The ceiling stays unconfirmed. Phase 3 should therefore write one large page first (`--league`, `--yes`) and check it reads back intact.
+- **Not confirmed: the format existing readers expect.** `nls-2025-nodejs` and the NLS site are not in this repo. The only evidence is that the stored rows are the rendered `/wiki/` page. Needs a human answer before Phase 3 writes anything.
+- **Clubs.** `ClubList` returns 1,235 clubs: 1,159 active, 1,140 active with a pyramid. It has no wiki link, so the link needs one `ClubFullDetailByGuid` call per club. A sample of 60 active pyramid clubs (every 19th) gave 58 with `ClubWikiLink` (about 97%). All 58 matched `https://en.wikipedia.org/wiki/<title>`, with no query strings, mobile domain or other languages.
+  Estimate: about 1,100 linked clubs × about 300K characters ≈ 330 MB, plus about 10 MB for leagues and seasons. If `WikiContent` is `nvarchar` it is about twice that on disk. Sample size is small, so treat as ±20%.
+- **Redirects.** In a batch of 40 sampled club titles the Action API reported 4 redirects (10%): `Gresley F.C.` → `Gresley Rovers F.C.`, `Black Country Rangers F.C.` → `Birmingham OJM F.C.`, `F.C. Clacton` → `Clacton Town F.C.`, `Eastwood C.F.C.` → `Eastwood F.C.`. Expect roughly 100 redirect titles across all clubs. No title was missing.
+- **Action API.** `prop=revisions&rvprop=ids&redirects=1` with 42 titles joined by `|` in one request worked, including titles with parentheses (`National_League_(division)`) and an en-dash season title. Redirects come back in `query.redirects` (from/to).
+- **Decision needed before Phase 3.** The storage total (about 330 MB) is the plan's own trigger to "stop and ask". Choose: store the full pages as planned, or write the chrome-stripping plan first. Phase 2 (shared modules) does not depend on this.
