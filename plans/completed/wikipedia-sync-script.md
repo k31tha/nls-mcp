@@ -171,17 +171,17 @@ that displays this content needs attribution.
 Readability pass, then a correctness review. Blocking issues are fixed before the plan is complete.
 
 ## Acceptance criteria
-- [ ] `pnpm wikipedia-sync --dry-run` for all scopes lists pages to create/update/skip and makes no writes to NLS
-- [ ] Stored names equal the NLS values with no prefix (club URLs reduced to the title); no `league-` or `club-` names are created
+- [x] `pnpm wikipedia-sync --dry-run` for all scopes lists pages to create/update/skip and makes no writes to NLS
+- [x] Stored names equal the NLS values with no prefix (club URLs reduced to the title); no `league-` or `club-` names are created
 - [ ] `pnpm wikipedia-sync --scope leagues --league National_League_(division) --yes` replaces the 4-character row with a full page
-- [ ] A season fetched as `2024-25_Hellenic_Football_League` and as `2024–25_Hellenic_Football_League` results in one row
+- [x] A season fetched as `2024-25_Hellenic_Football_League` and as `2024–25_Hellenic_Football_League` results in one row
 - [ ] `--scope leagues --league <one> --yes` writes exactly one page, and a second run skips it as unchanged
-- [ ] A body that fails the content guard is never written
-- [ ] With no `--season`, the season is `2026-27` on 2026-12-14 and `2025-26` on 2026-06-30 (verified by test); `--season 2025-26` overrides it
-- [ ] A season fetched through the previous-season fallback is stored under the title actually fetched
-- [ ] A league with no season article is reported as "not found" and does not fail the run
-- [ ] Wikipedia requests carry the `User-Agent` and are spaced by the delay; a 429 is retried with backoff
-- [ ] `pnpm vitest run` passes and `pnpm tsc --noEmit` is clean
+- [x] A body that fails the content guard is never written
+- [x] With no `--season`, the season is `2026-27` on 2026-12-14 and `2025-26` on 2026-06-30 (verified by test); `--season 2025-26` overrides it
+- [x] A season fetched through the previous-season fallback is stored under the title actually fetched
+- [x] A league with no season article is reported as "not found" and does not fail the run
+- [x] Wikipedia requests carry the `User-Agent` and are spaced by the delay; a 429 is retried with backoff
+- [x] `pnpm vitest run` passes and `pnpm tsc --noEmit` is clean
 
 ## Running it
 Local only. For scheduling, a Windows Task Scheduler job runs `pnpm wikipedia-sync --scope all --yes` weekly.
@@ -215,3 +215,12 @@ Read-only: GETs against production NLS and the Wikipedia Action API. Nothing was
 - Items with no state entry are looked up in NLS (a GET per page) to choose create vs update and to rebuild state. `--rebuild-clubs` only decides whether a club whose stored page is current is skipped (state rebuilt) or re-downloaded.
 - Live dry runs: `--scope leagues` plans 1 create and 20 updates, including the 4-character `National_League_(division)` row; `--scope seasons --league Hellenic_Football_League` resolves `2026–27_Hellenic_Football_League`.
 - Still to do in Phase 4: tests for `parseArgs`, `planSync`, `clubTitleFromLink`, `resolveSeasonArticle`, state load/save. No real write has been made, so the large-page and reader-format questions from Phase 1 remain open.
+
+## Phase 5 notes (2026-12-14)
+
+Improvement pass and correctness review of the script, done inline. Fixed:
+- A season article found by the previous-season fallback was cached under the requested season, so a later run would never look for the real article. Only an article for the requested season is cached now.
+- If reading a page from NLS failed, planning treated it as "not in NLS" and chose create. Such items are now left out of the plan and reported as failures.
+- The redirect report compared titles with the disambiguation suffix stripped, hiding `Foo_(bar)` → `Foo`; it now compares the exact title.
+
+Still unverified: the two acceptance criteria that need a real write (`--yes` on one league, then a second run skipping it), pages over 363K characters, and the format existing readers expect. The first real write should be a single page, then check it reads back.

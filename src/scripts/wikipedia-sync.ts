@@ -417,7 +417,8 @@ async function main() {
             continue;
           }
           article = found;
-          state.seasonTitles[key] = found;
+          // A previous-season fallback is not cached: the requested season's article may appear later
+          if (found.season === season) state.seasonTitles[key] = found;
         }
         items.push(seasonItem(article));
       } catch (err) {
@@ -430,20 +431,23 @@ async function main() {
   const current = await fetchWikipediaRevisionIds(unique.map((i) => i.wikipediaTitle), politeFetch);
   for (const item of unique) {
     const rev = current.get(item.wikipediaTitle);
-    if (rev && !sameTitle(rev.title, item.wikipediaTitle) && item.kind !== "season") report.redirects.push(`${item.name} → ${rev.title}`);
+    if (rev && rev.title !== item.wikipediaTitle.replace(/_/g, " ") && item.kind !== "season") report.redirects.push(`${item.name} → ${rev.title}`);
   }
 
   const stored = new Map<string, StoredInfo | null>();
+  const unreadable = new Set<string>();
   for (const item of itemsNeedingStoredLookup(unique, state)) {
     if (!current.has(item.wikipediaTitle)) continue;
     try {
       stored.set(item.name, await storedInfoFor(item.name, args.minLength));
     } catch (err) {
+      // Without knowing whether the page exists, planning would wrongly choose "create"
+      unreadable.add(item.name);
       report.failures.push(`reading ${item.name} from NLS: ${errorMessage(err)}`);
     }
   }
 
-  const plan = planSync({ items: unique, state, stored, current, force: args.force, rebuildClubs: args.rebuildClubs });
+  const plan = planSync({ items: unique.filter((i) => !unreadable.has(i.name)), state, stored, current, force: args.force, rebuildClubs: args.rebuildClubs });
   for (const p of plan) if (p.action !== "skip") console.log(`${p.action.padEnd(9)}${p.item.kind.padEnd(8)}${p.item.name}  (${p.reason})`);
 
   const counts = summarisePlan(plan);
