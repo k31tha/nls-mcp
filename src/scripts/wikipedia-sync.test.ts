@@ -9,6 +9,7 @@ import {
   emptyState,
   filterLeagues,
   itemsNeedingStoredLookup,
+  limitPlan,
   loadState,
   matchClubArg,
   parseArgs,
@@ -52,6 +53,12 @@ describe("parseArgs", () => {
   it("reads every flag", () => {
     const a = parseArgs(["--scope", "leagues", "--season", "2025-26", "--league", "Isthmian_League", "--force", "--yes", "--delay-ms", "50", "--min-length", "10", "--rebuild-clubs", "--debug"]);
     expect(a).toMatchObject({ scope: "leagues", season: "2025-26", league: "Isthmian_League", force: true, yes: true, delayMs: 50, minLength: 10, rebuildClubs: true, debug: true });
+  });
+  it("reads --limit and rejects a non-positive value", () => {
+    expect(parseArgs([]).limit).toBeNull();
+    expect(parseArgs(["--limit", "10"]).limit).toBe(10);
+    expect(() => parseArgs(["--limit", "0"])).toThrow(/positive/);
+    expect(() => parseArgs(["--limit", "ten"])).toThrow(/positive/);
   });
   it("normalises an en-dash season to a hyphen", () => {
     expect(parseArgs(["--season", "2025–26"]).season).toBe("2025-26");
@@ -179,6 +186,30 @@ describe("planSync", () => {
   it("counts actions", () => {
     const plan = planSync(input({ items: [league("A"), league("B")], stored: new Map([["A", null]]), state: stateWith({ B: 100 }) }));
     expect(summarisePlan(plan)).toEqual({ create: 1, update: 0, skip: 1, "not-found": 0 });
+  });
+});
+
+describe("limitPlan", () => {
+  const items = [league("A"), league("B"), league("C"), league("D")];
+  // A is current, B and C and D need writing
+  const plan = () =>
+    planSync(input({ items, state: stateWith({ A: 100, B: 1, C: 1, D: 1 }), current: new Map(items.map((i) => [i.name, { title: i.name, revisionId: i.name === "A" ? 100 : 200 }])) }));
+
+  it("keeps everything when there is no limit", () => {
+    expect(limitPlan(plan(), null)).toEqual(plan());
+  });
+  it("keeps the first n writes and defers the rest as skips", () => {
+    const limited = limitPlan(plan(), 2);
+    expect(limited.map((p) => p.action)).toEqual(["skip", "update", "update", "skip"]);
+    expect(limited[3].reason).toBe("deferred by --limit");
+  });
+  it("does not count unchanged pages against the limit", () => {
+    expect(summarisePlan(limitPlan(plan(), 3)).update).toBe(3);
+  });
+  it("deferred pages are not written by applyPlan", async () => {
+    const d = { download: vi.fn(async () => page(5)), create: vi.fn(), update: vi.fn(async () => {}), save: vi.fn(), minLength: 20_000 };
+    await applyPlan(limitPlan(plan(), 1), emptyState(), d);
+    expect(d.update).toHaveBeenCalledTimes(1);
   });
 });
 

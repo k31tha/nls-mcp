@@ -34,6 +34,8 @@ export interface SyncArgs {
   yes: boolean;
   delayMs: number;
   minLength: number;
+  /** Most pages to create or update in one run; null = no cap. */
+  limit: number | null;
   rebuildClubs: boolean;
   debug: boolean;
 }
@@ -53,6 +55,7 @@ Without --yes nothing is written: the run only lists what it would do.
   --yes                                perform the writes
   --delay-ms <n>                       gap between Wikipedia requests (default 1000)
   --min-length <n>                     reject pages shorter than this (default 20000)
+  --limit <n>                          create or update at most n pages this run; the rest wait for the next run
   --rebuild-clubs                      rebuild missing club state from the stored page instead of re-downloading
   --debug                              verbose fetch logging
 
@@ -77,6 +80,12 @@ export function parseArgs(argv: string[]): SyncArgs {
     return n;
   };
 
+  const positiveInteger = (flag: string, raw: string): number => {
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 1) throw new Error(`${flag} must be a positive integer`);
+    return n;
+  };
+
   const scope = (value("--scope") ?? "all") as Scope;
   if (!["leagues", "clubs", "seasons", "all"].includes(scope)) throw new Error(`Unknown --scope "${scope}"`);
   const season = value("--season");
@@ -92,6 +101,7 @@ export function parseArgs(argv: string[]): SyncArgs {
     yes: argv.includes("--yes"),
     delayMs: number("--delay-ms", 1000),
     minLength: number("--min-length", 20_000),
+    limit: value("--limit") === null ? null : positiveInteger("--limit", value("--limit")!),
     rebuildClubs: argv.includes("--rebuild-clubs"),
     debug: argv.includes("--debug"),
   };
@@ -230,6 +240,19 @@ export function planSync(input: PlanInput): PlanEntry[] {
     if (s.revisionId !== rev.revisionId) return write(`revision ${s.revisionId ?? "unknown"} → ${rev.revisionId}`);
     if (item.kind === "club" && !rebuildClubs) return write("no state for club (use --rebuild-clubs to avoid this)");
     return { item, action: "skip", reason: "unchanged (state rebuilt from stored page)", current: rev, adopt: true };
+  });
+}
+
+/**
+ * Keeps the first `limit` creates and updates and defers the rest (they become skips, so the next
+ * run picks them up). Pages already up to date do not count against the limit.
+ */
+export function limitPlan(plan: PlanEntry[], limit: number | null): PlanEntry[] {
+  if (limit === null) return plan;
+  let writes = 0;
+  return plan.map((p) => {
+    if (p.action !== "create" && p.action !== "update") return p;
+    return ++writes <= limit ? p : { ...p, action: "skip", reason: "deferred by --limit" };
   });
 }
 
@@ -476,11 +499,14 @@ async function main() {
     }
   }
 
-  const plan = planSync({ items: unique.filter((i) => !unreadable.has(i.name)), state, stored, current, force: args.force, rebuildClubs: args.rebuildClubs });
+  const fullPlan = planSync({ items: unique.filter((i) => !unreadable.has(i.name)), state, stored, current, force: args.force, rebuildClubs: args.rebuildClubs });
+  const plan = limitPlan(fullPlan, args.limit);
+  const deferred = plan.filter((p, i) => p.action !== fullPlan[i].action).length;
   for (const p of plan) if (p.action !== "skip") console.log(`${p.action.padEnd(9)}${p.item.kind.padEnd(8)}${p.item.name}  (${p.reason})`);
 
   const counts = summarisePlan(plan);
-  console.log(`\n${counts.create} to create, ${counts.update} to update, ${counts.skip} unchanged, ${counts["not-found"]} not found on Wikipedia`);
+  console.log(`\n${counts.create} to create, ${counts.update} to update, ${counts.skip - deferred} unchanged, ${counts["not-found"]} not found on Wikipedia`);
+  if (deferred > 0) console.log(`${deferred} more pages deferred by --limit ${args.limit}; run again to continue`);
   console.log(`${seasonsNotFound} leagues with no season article, ${report.noLink} clubs with no Wikipedia link`);
 
   if (write) {
