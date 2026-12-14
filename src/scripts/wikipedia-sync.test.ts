@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ import {
   matchClubArg,
   parseArgs,
   planSync,
+  resolveClubItems,
   resolveSeasonArticle,
   saveState,
   seasonItem,
@@ -33,6 +34,7 @@ const entry = (revisionId: number) => ({ revisionId, canonicalTitle: "x", fetche
 const stateWith = (pages: Record<string, number>): SyncState => ({
   pages: Object.fromEntries(Object.entries(pages).map(([k, v]) => [k, entry(v)])),
   seasonTitles: {},
+  clubLinks: {},
 });
 
 function input(over: Partial<PlanInput> & { items: SyncItem[] }): PlanInput {
@@ -53,6 +55,10 @@ describe("parseArgs", () => {
   it("reads every flag", () => {
     const a = parseArgs(["--scope", "leagues", "--season", "2025-26", "--league", "Isthmian_League", "--force", "--yes", "--delay-ms", "50", "--min-length", "10", "--rebuild-clubs", "--debug"]);
     expect(a).toMatchObject({ scope: "leagues", season: "2025-26", league: "Isthmian_League", force: true, yes: true, delayMs: 50, minLength: 10, rebuildClubs: true, debug: true });
+  });
+  it("reads --refresh-links", () => {
+    expect(parseArgs([]).refreshLinks).toBe(false);
+    expect(parseArgs(["--refresh-links"]).refreshLinks).toBe(true);
   });
   it("reads --limit and rejects a non-positive value", () => {
     expect(parseArgs([]).limit).toBeNull();
@@ -134,6 +140,84 @@ describe("matchClubArg", () => {
   });
   it("rejects a value that is neither a name nor title-like", () => {
     expect(matchClubArg(clubs, "Knaphill Town")).toEqual({ by: "none" });
+  });
+});
+
+describe("resolveClubItems", () => {
+  const clubs = [
+    { ClubName: "Woking", ClubGuid: "g1" },
+    { ClubName: "Knaphill FC", ClubGuid: "g2" },
+    { ClubName: "No Link FC", ClubGuid: "g3" },
+    { ClubName: "Odd FC", ClubGuid: "g4" },
+  ];
+  const links: Record<string, string | null> = {
+    g1: "https://en.wikipedia.org/wiki/Woking_F.C.",
+    g2: "https://en.wikipedia.org/wiki/Knaphill_F.C.",
+    g3: null,
+    g4: "https://fr.wikipedia.org/wiki/Odd",
+  };
+  const report = () => ({ noLink: 0, oddLinks: [] as string[], failures: [] as string[], redirects: [] as string[] });
+
+  it("reads each club once, builds items, and counts missing and odd links", async () => {
+    const fetchLink = vi.fn(async (g: string) => links[g]);
+    const r = report();
+    const cache = {};
+    const items = await resolveClubItems(clubs, cache, r, { refresh: false, fetchLink });
+    expect(items.map((i) => i.name)).toEqual(["Woking_F.C.", "Knaphill_F.C."]);
+    expect(fetchLink).toHaveBeenCalledTimes(4);
+    expect(r.noLink).toBe(1);
+    expect(r.oddLinks).toHaveLength(1);
+    expect(Object.keys(cache)).toHaveLength(4);
+  });
+
+  it("makes no NLS requests for clubs already in the cache", async () => {
+    const cache = { g1: { link: links.g1 }, g2: { link: links.g2 }, g3: { link: null }, g4: { link: links.g4 } };
+    const fetchLink = vi.fn(async () => "https://en.wikipedia.org/wiki/Should_Not_Be_Used");
+    const r = report();
+    const items = await resolveClubItems(clubs, cache, r, { refresh: false, fetchLink });
+    expect(fetchLink).not.toHaveBeenCalled();
+    expect(items.map((i) => i.name)).toEqual(["Woking_F.C.", "Knaphill_F.C."]);
+    expect(r.noLink).toBe(1);
+  });
+
+  it("only reads the clubs that are not cached yet", async () => {
+    const fetchLink = vi.fn(async (g: string) => links[g]);
+    await resolveClubItems(clubs, { g1: { link: links.g1 } }, report(), { refresh: false, fetchLink });
+    expect(fetchLink.mock.calls.map(([g]) => g)).toEqual(["g2", "g3", "g4"]);
+  });
+
+  it("--refresh-links reads every club again and replaces the cached link", async () => {
+    const cache: Record<string, { link: string | null }> = { g1: { link: "https://en.wikipedia.org/wiki/Old_Title" } };
+    const fetchLink = vi.fn(async (g: string) => links[g]);
+    const items = await resolveClubItems(clubs, cache, report(), { refresh: true, fetchLink });
+    expect(fetchLink).toHaveBeenCalledTimes(4);
+    expect(items[0].name).toBe("Woking_F.C.");
+    expect(cache.g1.link).toBe(links.g1);
+  });
+
+  it("reports a failed read, does not cache it, and carries on", async () => {
+    const fetchLink = vi.fn(async (g: string) => {
+      if (g === "g1") throw new Error("500");
+      return links[g];
+    });
+    const r = report();
+    const cache: Record<string, { link: string | null }> = {};
+    const items = await resolveClubItems(clubs, cache, r, { refresh: false, fetchLink });
+    expect(r.failures).toEqual(["club Woking: 500"]);
+    expect(cache.g1).toBeUndefined();
+    expect(items.map((i) => i.name)).toEqual(["Knaphill_F.C."]);
+  });
+
+  it("saves progress every saveEvery reads and once more at the end", async () => {
+    const save = vi.fn();
+    await resolveClubItems(clubs, {}, report(), { refresh: false, fetchLink: async (g) => links[g], save, saveEvery: 2 });
+    expect(save).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not save when everything came from the cache", async () => {
+    const save = vi.fn();
+    await resolveClubItems(clubs, { g1: { link: null }, g2: { link: null }, g3: { link: null }, g4: { link: null } }, report(), { refresh: false, fetchLink: async () => null, save });
+    expect(save).not.toHaveBeenCalled();
   });
 });
 
@@ -360,6 +444,13 @@ describe("state file", () => {
   it("returns empty state when the file is missing", () => {
     dir = mkdtempSync(join(tmpdir(), "wpsync-"));
     expect(loadState(join(dir, "none.json"))).toEqual(emptyState());
+  });
+
+  it("loads a state file written before the club link cache existed", () => {
+    dir = mkdtempSync(join(tmpdir(), "wpsync-"));
+    const path = join(dir, "old.json");
+    writeFileSync(path, JSON.stringify({ pages: {}, seasonTitles: {} }));
+    expect(loadState(path).clubLinks).toEqual({});
   });
 
   it("round-trips through save and load", () => {
