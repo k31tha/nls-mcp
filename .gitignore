@@ -39,3 +39,6 @@ temp/
 
 # League scraper debug dumps
 *-dump.html
+
+# wikipedia-sync local state
+wikipedia-sync-state.json

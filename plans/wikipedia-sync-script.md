@@ -207,3 +207,11 @@ Read-only: GETs against production NLS and the Wikipedia Action API. Nothing was
 - **Action API.** `prop=revisions&rvprop=ids&redirects=1` with 42 titles joined by `|` in one request worked, including titles with parentheses (`National_League_(division)`) and an en-dash season title. Redirects come back in `query.redirects` (from/to).
 - **Decision needed before Phase 3.** The storage total (about 330 MB) is the plan's own trigger to "stop and ask". Choose: store the full pages as planned, or write the chrome-stripping plan first. Phase 2 (shared modules) does not depend on this.
 - **Decision (2026-12-14):** store the full rendered pages as planned, about 330 MB for clubs. Chrome-stripping stays out of scope.
+
+## Phase 3 notes (2026-12-14)
+
+- `--yes` is what turns writes on; without it every run is a dry run (so the first run is always safe). The plan's "N pages before `--yes` is required" threshold is dropped: `--yes` is always required. `--dry-run` forces a dry run even with `--yes`.
+- The season-link helpers (`findCurrentSeasonLink`, `rewritePreviousSeasonLink`, `parseWikiUrl`, `resolveHref`, `normalizeWikiTitle`) moved to `src/lib/nls/season-link.ts`; `pyramid-wikipedia.ts` delegates to them and its tests pass unchanged.
+- Items with no state entry are looked up in NLS (a GET per page) to choose create vs update and to rebuild state. `--rebuild-clubs` only decides whether a club whose stored page is current is skipped (state rebuilt) or re-downloaded.
+- Live dry runs: `--scope leagues` plans 1 create and 20 updates, including the 4-character `National_League_(division)` row; `--scope seasons --league Hellenic_Football_League` resolves `2026–27_Hellenic_Football_League`.
+- Still to do in Phase 4: tests for `parseArgs`, `planSync`, `clubTitleFromLink`, `resolveSeasonArticle`, state load/save. No real write has been made, so the large-page and reader-format questions from Phase 1 remain open.

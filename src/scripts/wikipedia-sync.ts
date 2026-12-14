@@ -1,0 +1,506 @@
+import "dotenv/config";
+import { existsSync, readFileSync, writeFileSync } from "fs";
+import { resolve } from "path";
+import { fileURLToPath } from "url";
+import { z } from "zod";
+import { fetchJson } from "../lib/generic/fetch-json.js";
+import { NLS_API, clubDetailByGuidUrl } from "../lib/nls/config.js";
+import { ClubFullDetailSchema } from "../lib/nls/schemas.js";
+import { createWikiPage, getWikiPage, updateWikiPage } from "../lib/nls/wiki.js";
+import {
+  checkWikipediaContent,
+  createPoliteFetch,
+  fetchWikipediaRevisionIds,
+  readRevisionId,
+  wikipediaPageUrl,
+  wikipediaTitleFromInput,
+  type RevisionInfo,
+} from "../lib/nls/wikipedia.js";
+import { findCurrentSeasonLink, normalizeWikiTitle, rewritePreviousSeasonLink } from "../lib/nls/season-link.js";
+import { defaultSeason, normaliseSeasonTitle, previousSeasonVariants, seasonVariants } from "../lib/nls/season.js";
+
+export const STATE_FILE = "wikipedia-sync-state.json";
+
+export type Scope = "leagues" | "clubs" | "seasons" | "all";
+export type ItemKind = "league" | "club" | "season";
+
+export interface SyncArgs {
+  scope: Scope;
+  season: string | null;
+  league: string | null;
+  club: string | null;
+  force: boolean;
+  dryRun: boolean;
+  yes: boolean;
+  delayMs: number;
+  minLength: number;
+  rebuildClubs: boolean;
+  debug: boolean;
+}
+
+const USAGE = `Usage: pnpm wikipedia-sync [options]
+
+Downloads the Wikipedia article for every league, club and season article and stores it in the
+NLS WikiPageApi. Only pages whose Wikipedia revision changed are downloaded again.
+Without --yes nothing is written: the run only lists what it would do.
+
+  --scope <leagues|clubs|seasons|all>  what to sync (default: all)
+  --season <YYYY-YY>                   season for season articles (default: from today's date)
+  --league <wikipedia title>           only this league (and its season article)
+  --club <title or club name>          only this club
+  --force                              re-download everything in scope
+  --dry-run                            never write, even with --yes
+  --yes                                perform the writes
+  --delay-ms <n>                       gap between Wikipedia requests (default 1000)
+  --min-length <n>                     reject pages shorter than this (default 20000)
+  --rebuild-clubs                      rebuild missing club state from the stored page instead of re-downloading
+  --debug                              verbose fetch logging
+
+Environment: WIKIPEDIA_CONTACT is added to the User-Agent. NLS_API_BASE_URL selects the NLS target.
+
+Licence: Wikipedia text is CC BY-SA. Any NLS page that displays stored content needs attribution
+(the stored page carries its canonical link and revision).`;
+
+export function parseArgs(argv: string[]): SyncArgs {
+  const value = (flag: string): string | null => {
+    const i = argv.indexOf(flag);
+    if (i === -1) return null;
+    const v = argv[i + 1];
+    if (v === undefined || v.startsWith("--")) throw new Error(`${flag} needs a value`);
+    return v;
+  };
+  const number = (flag: string, fallback: number): number => {
+    const v = value(flag);
+    if (v === null) return fallback;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0) throw new Error(`${flag} must be a non-negative integer`);
+    return n;
+  };
+
+  const scope = (value("--scope") ?? "all") as Scope;
+  if (!["leagues", "clubs", "seasons", "all"].includes(scope)) throw new Error(`Unknown --scope "${scope}"`);
+  const season = value("--season");
+  if (season !== null && !/^\d{4}[-–]\d{2}$/.test(season)) throw new Error(`--season must look like 2026-27, got "${season}"`);
+
+  return {
+    scope,
+    season: season === null ? null : season.replace("–", "-"),
+    league: value("--league"),
+    club: value("--club"),
+    force: argv.includes("--force"),
+    dryRun: argv.includes("--dry-run"),
+    yes: argv.includes("--yes"),
+    delayMs: number("--delay-ms", 1000),
+    minLength: number("--min-length", 20_000),
+    rebuildClubs: argv.includes("--rebuild-clubs"),
+    debug: argv.includes("--debug"),
+  };
+}
+
+/** Which kinds of item a run covers. A single-item filter excludes the other kinds. */
+export function selectKinds(args: Pick<SyncArgs, "scope" | "league" | "club">): Record<"leagues" | "clubs" | "seasons", boolean> {
+  const wants = (s: Scope) => args.scope === "all" || args.scope === s;
+  return {
+    leagues: wants("leagues") && !args.club,
+    seasons: wants("seasons") && !args.club,
+    clubs: wants("clubs") && !args.league,
+  };
+}
+
+export interface SyncItem {
+  /** Name stored in NLS: the Wikipedia title as NLS holds it, underscores kept. */
+  name: string;
+  /** Title to ask Wikipedia for. */
+  wikipediaTitle: string;
+  kind: ItemKind;
+  /** Season actually fetched, for season articles. */
+  season?: string;
+}
+
+/** The title NLS holds for a club: the path after /wiki/ of its link. `odd` explains a link that cannot be used. */
+export function clubTitleFromLink(link: string): { title: string } | { odd: string } {
+  const trimmed = link.trim();
+  if (!trimmed) return { odd: "empty link" };
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return { odd: "not a URL" };
+  }
+  if (url.hostname !== "en.wikipedia.org" && url.hostname !== "en.m.wikipedia.org") return { odd: `host ${url.hostname}` };
+  if (!url.pathname.startsWith("/wiki/")) return { odd: "not an /wiki/ link" };
+  if (url.search) return { odd: "has a query string" };
+  const title = wikipediaTitleFromInput(trimmed).replace(/ /g, "_");
+  return title ? { title } : { odd: "no title" };
+}
+
+/** One item per stored name: two NLS records pointing at the same title share a row. */
+export function dedupeItems(items: SyncItem[]): SyncItem[] {
+  const seen = new Map<string, SyncItem>();
+  for (const item of items) if (!seen.has(item.name)) seen.set(item.name, item);
+  return [...seen.values()];
+}
+
+const sameTitle = (a: string, b: string) => normalizeWikiTitle(a) === normalizeWikiTitle(b);
+
+// --- state file -------------------------------------------------------------------------------
+
+const StateEntrySchema = z.object({
+  revisionId: z.number(),
+  canonicalTitle: z.string(),
+  fetchedAt: z.string(),
+  season: z.string().optional(),
+});
+const StateSchema = z.object({
+  pages: z.record(z.string(), StateEntrySchema),
+  /** "<season>|<league title>" → season article found, so title discovery is not repeated. */
+  seasonTitles: z.record(z.string(), z.object({ title: z.string(), season: z.string() })),
+});
+export type SyncState = z.infer<typeof StateSchema>;
+export type StateEntry = z.infer<typeof StateEntrySchema>;
+
+export const emptyState = (): SyncState => ({ pages: {}, seasonTitles: {} });
+
+export function loadState(path = STATE_FILE): SyncState {
+  if (!existsSync(path)) return emptyState();
+  return StateSchema.parse(JSON.parse(readFileSync(path, "utf8")));
+}
+
+export function saveState(state: SyncState, path = STATE_FILE): void {
+  writeFileSync(path, JSON.stringify(state, null, 2), "utf8");
+}
+
+// --- planning ---------------------------------------------------------------------------------
+
+/** What NLS holds for a name that has no state entry. */
+export interface StoredInfo {
+  revisionId: number | null;
+  /** Passes the content guard. */
+  valid: boolean;
+}
+
+export type PlanAction = "create" | "update" | "skip" | "not-found";
+
+export interface PlanEntry {
+  item: SyncItem;
+  action: PlanAction;
+  reason: string;
+  /** Current Wikipedia revision and canonical title, when the page exists. */
+  current?: RevisionInfo;
+  /** Skip because the stored page is already current: record it in the state file. */
+  adopt?: boolean;
+}
+
+export interface PlanInput {
+  items: SyncItem[];
+  state: SyncState;
+  /** Stored pages for items with no state entry. null = not in NLS. */
+  stored: Map<string, StoredInfo | null>;
+  /** Wikipedia revisions keyed by item.wikipediaTitle. Missing key = no such page. */
+  current: Map<string, RevisionInfo>;
+  force: boolean;
+  rebuildClubs: boolean;
+}
+
+/** Items that need a look at what NLS stores: those the state file knows nothing about. */
+export function itemsNeedingStoredLookup(items: SyncItem[], state: SyncState): SyncItem[] {
+  return items.filter((i) => !state.pages[i.name]);
+}
+
+export function planSync(input: PlanInput): PlanEntry[] {
+  const { state, stored, current, force, rebuildClubs } = input;
+  return dedupeItems(input.items).map((item): PlanEntry => {
+    const rev = current.get(item.wikipediaTitle);
+    if (!rev) return { item, action: "not-found", reason: "no such Wikipedia page" };
+
+    const known = state.pages[item.name];
+    const inNls = known ? true : stored.get(item.name) != null;
+    const write = (reason: string): PlanEntry => ({ item, action: inNls ? "update" : "create", reason, current: rev });
+
+    if (force) return write("--force");
+    if (known) {
+      return known.revisionId === rev.revisionId
+        ? { item, action: "skip", reason: "unchanged", current: rev }
+        : write(`revision ${known.revisionId} → ${rev.revisionId}`);
+    }
+
+    const s = stored.get(item.name);
+    if (!s) return write("not in NLS");
+    if (!s.valid) return write("stored page fails the content guard");
+    if (s.revisionId !== rev.revisionId) return write(`revision ${s.revisionId ?? "unknown"} → ${rev.revisionId}`);
+    if (item.kind === "club" && !rebuildClubs) return write("no state for club (use --rebuild-clubs to avoid this)");
+    return { item, action: "skip", reason: "unchanged (state rebuilt from stored page)", current: rev, adopt: true };
+  });
+}
+
+export function summarisePlan(plan: PlanEntry[]): Record<PlanAction, number> {
+  const counts: Record<PlanAction, number> = { create: 0, update: 0, skip: 0, "not-found": 0 };
+  for (const p of plan) counts[p.action]++;
+  return counts;
+}
+
+// --- season articles --------------------------------------------------------------------------
+
+export interface SeasonDeps {
+  /** Revisions (and so existence and canonical title) for titles. */
+  lookup: (titles: string[]) => Promise<Map<string, RevisionInfo>>;
+  /** Rendered HTML of a league article. */
+  fetchHtml: (title: string) => Promise<string>;
+}
+
+export interface SeasonArticle {
+  /** Canonical title as Wikipedia resolved it, underscores. */
+  title: string;
+  /** The season the article is for. */
+  season: string;
+}
+
+const toUnderscores = (title: string) => title.replace(/ /g, "_");
+
+async function findSeasonArticleFor(leagueTitle: string, season: string, deps: SeasonDeps): Promise<string | null> {
+  const [hyphen, dash] = seasonVariants(season);
+  const candidates = [`${hyphen}_${leagueTitle}`, `${dash}_${leagueTitle}`];
+  const found = await deps.lookup(candidates);
+  for (const c of candidates) {
+    const rev = found.get(c);
+    if (rev) return toUnderscores(rev.title);
+  }
+
+  const html = await deps.fetchHtml(leagueTitle);
+  const exists = async (title: string) => (await deps.lookup([title])).has(title);
+  const link =
+    findCurrentSeasonLink(html, seasonVariants(season), leagueTitle) ??
+    (await rewritePreviousSeasonLink(html, leagueTitle, season, exists));
+  if (!link) return null;
+  const title = wikipediaTitleFromInput(link.split("#")[0]);
+  const rev = (await deps.lookup([title])).get(title);
+  return rev ? toUnderscores(rev.title) : null;
+}
+
+/**
+ * Season article for a league. Tries the requested season, then the previous one, and reports
+ * the season actually found so the article is never stored under the wrong season.
+ * Returns null when the league has no season article (normal for lower steps).
+ */
+export async function resolveSeasonArticle(leagueTitle: string, season: string, deps: SeasonDeps): Promise<SeasonArticle | null> {
+  const seasons = [season, previousSeasonVariants(season)[0]].filter((s): s is string => Boolean(s));
+  for (const s of seasons) {
+    const title = await findSeasonArticleFor(leagueTitle, s, deps);
+    if (title) return { title, season: s };
+  }
+  return null;
+}
+
+/** Stored name and fetch title for a season article. */
+export function seasonItem(article: SeasonArticle): SyncItem {
+  const name = normaliseSeasonTitle(article.title);
+  return { name, wikipediaTitle: article.title, kind: "season", season: article.season };
+}
+
+// --- running ----------------------------------------------------------------------------------
+
+const PyramidLeagueSchema = z.object({
+  pyramidId: z.number(),
+  leagueName: z.string(),
+  pyramidStep: z.number(),
+  pyramidStepInactive: z.boolean(),
+  wikipedia: z.string().nullable(),
+});
+const ClubListSchema = z.array(
+  z.object({ ClubName: z.string(), ClubGuid: z.string().nullable(), Active: z.boolean() }).passthrough(),
+);
+
+export interface LeagueRef {
+  leagueName: string;
+  wikipedia: string;
+}
+
+export function filterLeagues(leagues: LeagueRef[], league: string | null): LeagueRef[] {
+  return league ? leagues.filter((l) => sameTitle(l.wikipedia, league)) : leagues;
+}
+
+async function loadLeagues(): Promise<LeagueRef[]> {
+  const all = await fetchJson(`${NLS_API.v3}/PyramidApi/Pyramids`, undefined, z.array(PyramidLeagueSchema));
+  return all
+    .filter((l) => !l.pyramidStepInactive && l.wikipedia !== null)
+    .sort((a, b) => a.pyramidStep - b.pyramidStep || a.leagueName.localeCompare(b.leagueName))
+    .map((l) => ({ leagueName: l.leagueName, wikipedia: l.wikipedia as string }));
+}
+
+async function loadClubItems(args: SyncArgs, report: Report): Promise<SyncItem[]> {
+  const list = await fetchJson(`${NLS_API.v2}/ClubApi/ClubList`, undefined, ClubListSchema);
+  let clubs = list.filter((c) => c.Active && c.ClubGuid);
+  let matchedByName = false;
+  if (args.club) {
+    // A club name narrows the lookups to its own request; a title needs every club's link
+    const byName = clubs.filter((c) => c.ClubName.toLowerCase() === args.club!.toLowerCase());
+    if (byName.length > 0) {
+      clubs = byName;
+      matchedByName = true;
+    }
+  }
+  const items: SyncItem[] = [];
+  for (const club of clubs) {
+    try {
+      const detail = await fetchJson(clubDetailByGuidUrl(club.ClubGuid!), undefined, ClubFullDetailSchema);
+      if (!detail.ClubWikiLink) {
+        report.noLink++;
+        continue;
+      }
+      const parsed = clubTitleFromLink(detail.ClubWikiLink);
+      if ("odd" in parsed) {
+        report.oddLinks.push(`${club.ClubName}: ${detail.ClubWikiLink} (${parsed.odd})`);
+        continue;
+      }
+      items.push({ name: parsed.title, wikipediaTitle: parsed.title, kind: "club" });
+    } catch (err) {
+      report.failures.push(`club ${club.ClubName}: ${errorMessage(err)}`);
+    }
+  }
+  return args.club && !matchedByName ? items.filter((i) => sameTitle(i.name, args.club!)) : items;
+}
+
+interface Report {
+  noLink: number;
+  oddLinks: string[];
+  failures: string[];
+  redirects: string[];
+}
+
+const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+async function storedInfoFor(name: string, minLength: number): Promise<StoredInfo | null> {
+  const page = await getWikiPage(name);
+  if (!page) return null;
+  return { revisionId: readRevisionId(page.WikiContent), valid: checkWikipediaContent(page.WikiContent, { minLength }).ok };
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.debug) process.env.DEBUG = "1";
+  const write = args.yes && !args.dryRun;
+  const season = args.season ?? defaultSeason();
+  const report: Report = { noLink: 0, oddLinks: [], failures: [], redirects: [] };
+  const kinds = selectKinds(args);
+  const state = loadState();
+  const politeFetch = createPoliteFetch({ delayMs: args.delayMs });
+
+  console.log(`NLS target: ${NLS_API.v3}`);
+  console.log(`Mode: ${write ? "WRITE" : "dry run (nothing is written; pass --yes to write)"}  Season: ${season}\n`);
+
+  const needLeagues = kinds.leagues || kinds.seasons;
+  const leagues = needLeagues ? filterLeagues(await loadLeagues(), args.league) : [];
+  if (args.league && needLeagues && leagues.length === 0) throw new Error(`No active league with Wikipedia title "${args.league}"`);
+
+  const items: SyncItem[] = [];
+  if (kinds.leagues) for (const l of leagues) items.push({ name: l.wikipedia, wikipediaTitle: l.wikipedia, kind: "league" });
+  if (kinds.clubs) items.push(...(await loadClubItems(args, report)));
+
+  let seasonsNotFound = 0;
+  if (kinds.seasons) {
+    const deps: SeasonDeps = {
+      lookup: (titles) => fetchWikipediaRevisionIds(titles, politeFetch),
+      fetchHtml: async (title) => {
+        const res = await politeFetch(wikipediaPageUrl(title));
+        if (!res.ok) throw new Error(`Wikipedia: ${res.status} for "${title}"`);
+        return res.text();
+      },
+    };
+    for (const league of leagues) {
+      const key = `${season}|${league.wikipedia}`;
+      try {
+        let article = state.seasonTitles[key];
+        if (!article || args.force) {
+          const found = await resolveSeasonArticle(league.wikipedia, season, deps);
+          if (!found) {
+            seasonsNotFound++;
+            continue;
+          }
+          article = found;
+          state.seasonTitles[key] = found;
+        }
+        items.push(seasonItem(article));
+      } catch (err) {
+        report.failures.push(`season for ${league.wikipedia}: ${errorMessage(err)}`);
+      }
+    }
+  }
+
+  const unique = dedupeItems(items);
+  const current = await fetchWikipediaRevisionIds(unique.map((i) => i.wikipediaTitle), politeFetch);
+  for (const item of unique) {
+    const rev = current.get(item.wikipediaTitle);
+    if (rev && !sameTitle(rev.title, item.wikipediaTitle) && item.kind !== "season") report.redirects.push(`${item.name} → ${rev.title}`);
+  }
+
+  const stored = new Map<string, StoredInfo | null>();
+  for (const item of itemsNeedingStoredLookup(unique, state)) {
+    if (!current.has(item.wikipediaTitle)) continue;
+    try {
+      stored.set(item.name, await storedInfoFor(item.name, args.minLength));
+    } catch (err) {
+      report.failures.push(`reading ${item.name} from NLS: ${errorMessage(err)}`);
+    }
+  }
+
+  const plan = planSync({ items: unique, state, stored, current, force: args.force, rebuildClubs: args.rebuildClubs });
+  for (const p of plan) if (p.action !== "skip") console.log(`${p.action.padEnd(9)}${p.item.kind.padEnd(8)}${p.item.name}  (${p.reason})`);
+
+  const counts = summarisePlan(plan);
+  console.log(`\n${counts.create} to create, ${counts.update} to update, ${counts.skip} unchanged, ${counts["not-found"]} not found on Wikipedia`);
+  console.log(`${seasonsNotFound} leagues with no season article, ${report.noLink} clubs with no Wikipedia link`);
+
+  if (write) {
+    console.log(`\nWriting ${counts.create + counts.update} pages to ${NLS_API.v3} ...`);
+    for (const p of plan) {
+      if (p.adopt && p.current) {
+        state.pages[p.item.name] = stateEntry(p, p.current.revisionId);
+        continue;
+      }
+      if (p.action !== "create" && p.action !== "update") continue;
+      try {
+        const res = await politeFetch(wikipediaPageUrl(p.item.wikipediaTitle));
+        if (!res.ok) throw new Error(`Wikipedia returned ${res.status}`);
+        const html = await res.text();
+        const guard = checkWikipediaContent(html, { minLength: args.minLength });
+        if (!guard.ok) throw new Error(`content guard: ${guard.reason}`);
+        if (p.action === "create") await createWikiPage(p.item.name, html);
+        else await updateWikiPage(p.item.name, html);
+        state.pages[p.item.name] = stateEntry(p, readRevisionId(html) ?? p.current!.revisionId);
+        saveState(state);
+        console.log(`  ${p.action}d ${p.item.name}`);
+      } catch (err) {
+        report.failures.push(`${p.item.name}: ${errorMessage(err)}`);
+      }
+    }
+    saveState(state);
+  }
+
+  if (report.redirects.length) console.log(`\nNLS titles that are Wikipedia redirects (${report.redirects.length}):\n  ${report.redirects.join("\n  ")}`);
+  if (report.oddLinks.length) console.log(`\nClub links that were skipped (${report.oddLinks.length}):\n  ${report.oddLinks.join("\n  ")}`);
+  if (report.failures.length) {
+    console.error(`\n${report.failures.length} failures:\n  ${report.failures.join("\n  ")}`);
+    process.exitCode = 1;
+  }
+}
+
+function stateEntry(p: PlanEntry, revisionId: number): StateEntry {
+  return {
+    revisionId,
+    canonicalTitle: p.current?.title ?? p.item.wikipediaTitle,
+    fetchedAt: new Date().toISOString(),
+    ...(p.item.season ? { season: p.item.season } : {}),
+  };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.includes("--help")) {
+    console.log(USAGE);
+  } else {
+    main().catch((err: unknown) => {
+      console.error("Error:", errorMessage(err));
+      console.error(`\n${USAGE}`);
+      process.exit(1);
+    });
+  }
+}
