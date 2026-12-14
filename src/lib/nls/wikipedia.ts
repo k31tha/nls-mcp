@@ -67,6 +67,11 @@ export async function fetchWikipediaHtml(name: string): Promise<string> {
   return response.text();
 }
 
+/** URL of the rendered /wiki/ page for a title (underscores or spaces). */
+export function wikipediaPageUrl(title: string): string {
+  return `${WIKIPEDIA_WIKI}/${encodeURIComponent(title.replace(/ /g, "_"))}`;
+}
+
 export async function fetchWikipediaPageHtml(name: string): Promise<string> {
   const url = `${WIKIPEDIA_WIKI}/${encodeURIComponent(name)}`;
   const response = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
