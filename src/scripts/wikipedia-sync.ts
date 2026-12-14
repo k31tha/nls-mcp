@@ -452,28 +452,19 @@ async function main() {
 
   if (write) {
     console.log(`\nWriting ${counts.create + counts.update} pages to ${NLS_API.v3} ...`);
-    for (const p of plan) {
-      if (p.adopt && p.current) {
-        state.pages[p.item.name] = stateEntry(p, p.current.revisionId);
-        continue;
-      }
-      if (p.action !== "create" && p.action !== "update") continue;
-      try {
-        const res = await politeFetch(wikipediaPageUrl(p.item.wikipediaTitle));
+    const failures = await applyPlan(plan, state, {
+      download: async (title) => {
+        const res = await politeFetch(wikipediaPageUrl(title));
         if (!res.ok) throw new Error(`Wikipedia returned ${res.status}`);
-        const html = await res.text();
-        const guard = checkWikipediaContent(html, { minLength: args.minLength });
-        if (!guard.ok) throw new Error(`content guard: ${guard.reason}`);
-        if (p.action === "create") await createWikiPage(p.item.name, html);
-        else await updateWikiPage(p.item.name, html);
-        state.pages[p.item.name] = stateEntry(p, readRevisionId(html) ?? p.current!.revisionId);
-        saveState(state);
-        console.log(`  ${p.action}d ${p.item.name}`);
-      } catch (err) {
-        report.failures.push(`${p.item.name}: ${errorMessage(err)}`);
-      }
-    }
-    saveState(state);
+        return res.text();
+      },
+      create: createWikiPage,
+      update: updateWikiPage,
+      save: () => saveState(state),
+      log: (line) => console.log(line),
+      minLength: args.minLength,
+    });
+    report.failures.push(...failures);
   }
 
   if (report.redirects.length) console.log(`\nNLS titles that are Wikipedia redirects (${report.redirects.length}):\n  ${report.redirects.join("\n  ")}`);
@@ -482,6 +473,45 @@ async function main() {
     console.error(`\n${report.failures.length} failures:\n  ${report.failures.join("\n  ")}`);
     process.exitCode = 1;
   }
+}
+
+export interface ApplyDeps {
+  download: (title: string) => Promise<string>;
+  create: (name: string, content: string) => Promise<unknown>;
+  update: (name: string, content: string) => Promise<unknown>;
+  save: () => void;
+  log?: (line: string) => void;
+  minLength: number;
+}
+
+/**
+ * Performs the creates and updates in a plan and records them in `state`. A page that fails to
+ * download, fails the content guard or fails to write is reported and never stops the run.
+ * Returns the failure messages.
+ */
+export async function applyPlan(plan: PlanEntry[], state: SyncState, deps: ApplyDeps): Promise<string[]> {
+  const failures: string[] = [];
+  for (const p of plan) {
+    if (p.adopt && p.current) {
+      state.pages[p.item.name] = stateEntry(p, p.current.revisionId);
+      continue;
+    }
+    if (p.action !== "create" && p.action !== "update") continue;
+    try {
+      const html = await deps.download(p.item.wikipediaTitle);
+      const guard = checkWikipediaContent(html, { minLength: deps.minLength });
+      if (!guard.ok) throw new Error(`content guard: ${guard.reason}`);
+      if (p.action === "create") await deps.create(p.item.name, html);
+      else await deps.update(p.item.name, html);
+      state.pages[p.item.name] = stateEntry(p, readRevisionId(html) ?? p.current!.revisionId);
+      deps.save();
+      deps.log?.(`  ${p.action}d ${p.item.name}`);
+    } catch (err) {
+      failures.push(`${p.item.name}: ${errorMessage(err)}`);
+    }
+  }
+  deps.save();
+  return failures;
 }
 
 function stateEntry(p: PlanEntry, revisionId: number): StateEntry {
