@@ -5,6 +5,9 @@ import { fetchJson } from "../lib/generic/fetch-json.js";
 import { NLS_API } from "../lib/nls/config.js";
 import { fetchWikipediaPageHtml, fetchWikipediaPageHtmlByUrl, extractWikipediaSection } from "../lib/nls/wikipedia.js";
 import { z } from "zod";
+import { EN_DASH, previousSeasonVariants, rewriteSeasonInUrl } from "../lib/nls/season.js";
+
+export { previousSeasonVariants, rewriteSeasonInUrl };
 
 const OUT_FILE = "pyramid-wikipedia.csv";
 
@@ -17,7 +20,6 @@ const PyramidLeagueSchema = z.object({
   wikiPageSection: z.string().nullable(),
 });
 
-const EN_DASH = "–";
 let SEASON = "2025-26";
 let SEASON_VARIANTS = [SEASON, SEASON.replace("-", EN_DASH)];
 const STADIA_KEYWORDS = ["stadia", "stadium", "stadiums", "ground", "grounds", "venue", "venues"];
@@ -80,33 +82,6 @@ function normalizeWikiTitle(title: string): string {
     .replace(/ /g, "_")
     .replace(/_\([^)]+\)$/, "")
     .toLowerCase();
-}
-
-// "2026-27" → ["2025-26", "2025–26"]; [] when the season string does not parse
-export function previousSeasonVariants(season: string): string[] {
-  const m = /^(\d{4})[-–]\d{2}$/.exec(season);
-  if (!m) return [];
-  const startYear = parseInt(m[1], 10) - 1;
-  const prev = `${startYear}-${String(startYear + 1).slice(-2)}`;
-  return [prev, prev.replace("-", EN_DASH)];
-}
-
-const ENCODED_EN_DASH = "%E2%80%93";
-
-// Replace the previous-season substring in a Wikipedia URL with the target season,
-// preserving the original separator style (hyphen, en-dash, or percent-encoded
-// en-dash) and any #fragment. Returns null when no variant occurs in the URL.
-export function rewriteSeasonInUrl(url: string, prevVariants: string[], targetSeason: string): string | null {
-  for (const prev of prevVariants) {
-    const candidates: Array<[string, string]> = [
-      [prev, prev.includes(EN_DASH) ? targetSeason.replace("-", EN_DASH) : targetSeason],
-      [prev.replace(/[-–]/, ENCODED_EN_DASH), targetSeason.replace("-", ENCODED_EN_DASH)],
-    ];
-    for (const [from, to] of candidates) {
-      if (url.includes(from)) return url.replace(from, to);
-    }
-  }
-  return null;
 }
 
 // Fallback for articles whose "Current:" link still points at the previous season:
