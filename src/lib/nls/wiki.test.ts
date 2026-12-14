@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { getWikiPage, createWikiPage, updateWikiPage, getOrCreateWikiPage } from "./wiki.js";
+import { getWikiPage, createWikiPage, updateWikiPage, updateWikiPageById, getOrCreateWikiPage } from "./wiki.js";
 
 vi.mock("./wikipedia.js", () => ({
   fetchWikipediaHtml: vi.fn(),
@@ -47,6 +47,21 @@ describe("getWikiPage", () => {
   });
 });
 
+describe("getWikiPage name encoding", () => {
+  it("sends the name in the query string, with & encoded, never in the path", async () => {
+    const fetchSpy = mockFetch(true, fakePage);
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await getWikiPage("Dagenham_&_Redbridge_F.C.");
+
+    const [url] = fetchSpy.mock.calls[0] as [string];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toMatch(/\/WikiPageApi\/WikiPage$/);
+    expect(parsed.searchParams.get("name")).toBe("Dagenham_&_Redbridge_F.C.");
+    expect(url).toContain("name=Dagenham_%26_Redbridge_F.C.");
+  });
+});
+
 describe("createWikiPage", () => {
   it("POSTs with serialized body and Content-Type header", async () => {
     const fetchSpy = mockFetch(true, fakePage);
@@ -75,33 +90,48 @@ describe("createWikiPage", () => {
   });
 });
 
-describe("updateWikiPage", () => {
-  it("PUTs with serialized body and Content-Type header", async () => {
+describe("updateWikiPageById", () => {
+  it("POSTs to ById/{id} with the name and content in the body and nothing but the id in the path", async () => {
     const fetchSpy = mockFetch(true, fakePage);
     vi.stubGlobal("fetch", fetchSpy);
 
-    await updateWikiPage("fc-halifax-town", "Updated content.");
+    await updateWikiPageById(44, "Dagenham_&_Redbridge_F.C.", "Updated content.");
 
     const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("/fc-halifax-town");
+    expect(new URL(url).pathname).toMatch(/\/WikiPageApi\/WikiPages\/ById\/44$/);
     expect(init.method).toBe("POST");
-    expect(init.body).toBe(JSON.stringify({ WikiPageName: "fc-halifax-town", WikiContentBase64: Buffer.from("Updated content.").toString("base64") }));
+    expect(init.body).toBe(JSON.stringify({ WikiPageName: "Dagenham_&_Redbridge_F.C.", WikiContentBase64: Buffer.from("Updated content.").toString("base64") }));
     expect((init.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
   });
 
-  it("returns the updated wiki page", async () => {
+  it("throws on error response", async () => {
+    vi.stubGlobal("fetch", mockFetch(false, undefined, 500, "Internal Server Error"));
+
+    await expect(updateWikiPageById(1, "x", "content")).rejects.toThrow("500");
+  });
+});
+
+describe("updateWikiPage", () => {
+  it("looks the page up by name, then updates it by id", async () => {
     const updated = { ...fakePage, WikiContent: "Updated content." };
-    vi.stubGlobal("fetch", mockFetch(true, updated));
+    const fetchSpy = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => fakePage })
+      .mockResolvedValueOnce({ ok: true, status: 200, statusText: "OK", json: async () => updated });
+    vi.stubGlobal("fetch", fetchSpy);
 
     const result = await updateWikiPage("fc-halifax-town", "Updated content.");
 
+    expect(fetchSpy.mock.calls[0][0]).toContain("?name=fc-halifax-town");
+    expect(fetchSpy.mock.calls[1][0]).toMatch(/\/ById\/1$/);
     expect(result).toEqual(updated);
   });
 
-  it("throws on error response", async () => {
-    vi.stubGlobal("fetch", mockFetch(false, undefined, 404, "Not Found"));
+  it("throws when the page does not exist, without posting", async () => {
+    const fetchSpy = mockFetch(false, undefined, 404, "Not Found");
+    vi.stubGlobal("fetch", fetchSpy);
 
-    await expect(updateWikiPage("fc-halifax-town", "content")).rejects.toThrow("404");
+    await expect(updateWikiPage("unknown", "content")).rejects.toThrow("does not exist");
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -149,7 +179,7 @@ describe("getOrCreateWikiPage", () => {
     const result = await getOrCreateWikiPage("fc-halifax-town", "FC Halifax Town", { refresh: true });
 
     expect(fetchWikipediaHtml).toHaveBeenCalledWith("FC Halifax Town");
-    expect(fetchSpy.mock.calls[1][0]).toContain(`/${fakePage.WikiPageName}`);
+    expect(fetchSpy.mock.calls[1][0]).toMatch(/\/ById\/1$/);
     expect(fetchSpy.mock.calls[1][1].method).toBe("POST");
     expect(result).toEqual(updated);
   });

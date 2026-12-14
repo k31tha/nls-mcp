@@ -408,6 +408,20 @@ describe("applyPlan", () => {
     expect(d.create).toHaveBeenCalledWith("B", expect.any(String));
   });
 
+  it("records the WikiPageID returned by a create and passes it to the next update", async () => {
+    const name = "Dagenham_&_Redbridge_F.C.";
+    const state = emptyState();
+    const d = { ...deps(async () => page(1)), create: vi.fn(async () => ({ WikiPageID: 77 })) };
+    await applyPlan(plan([club(name)]), state, d);
+    expect(state.pages[name].wikiPageId).toBe(77);
+
+    const d2 = deps(async () => page(2));
+    const updatePlan = planSync(input({ items: [club(name)], state: { ...state, pages: { [name]: { ...state.pages[name], revisionId: 1 } } } }));
+    await applyPlan(updatePlan, state, d2);
+    expect(d2.update).toHaveBeenCalledWith(name, expect.any(String), 77);
+    expect(state.pages[name].wikiPageId).toBe(77);
+  });
+
   it("records an adopted page in state without downloading", async () => {
     const d = deps(async () => {
       throw new Error("should not download");
