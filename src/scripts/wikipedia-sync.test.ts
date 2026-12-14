@@ -10,6 +10,7 @@ import {
   filterLeagues,
   itemsNeedingStoredLookup,
   loadState,
+  matchClubArg,
   parseArgs,
   planSync,
   resolveSeasonArticle,
@@ -106,6 +107,26 @@ describe("filterLeagues", () => {
   });
   it("matches a title with spaces or underscores", () => {
     expect(filterLeagues(leagues, "Isthmian League").map((l) => l.leagueName)).toEqual(["B"]);
+  });
+});
+
+describe("matchClubArg", () => {
+  const clubs = [
+    { ClubName: "Knaphill FC", UrlFriendlyName: "knaphill-fc" },
+    { ClubName: "Woking", UrlFriendlyName: "woking" },
+  ];
+  it("matches a club name, ignoring case", () => {
+    expect(matchClubArg(clubs, "knaphill fc")).toEqual({ by: "name", clubs: [clubs[0]] });
+  });
+  it("matches a URL-friendly name", () => {
+    expect(matchClubArg(clubs, "knaphill-fc")).toEqual({ by: "url-name", clubs: [clubs[0]] });
+  });
+  it("treats a value with an underscore or dot as a Wikipedia title", () => {
+    expect(matchClubArg(clubs, "Knaphill_F.C.")).toEqual({ by: "title" });
+    expect(matchClubArg(clubs, "https://en.wikipedia.org/wiki/Knaphill_F.C.")).toEqual({ by: "title" });
+  });
+  it("rejects a value that is neither a name nor title-like", () => {
+    expect(matchClubArg(clubs, "Knaphill Town")).toEqual({ by: "none" });
   });
 });
 
