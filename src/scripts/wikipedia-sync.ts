@@ -47,7 +47,7 @@ Without --yes nothing is written: the run only lists what it would do.
   --scope <leagues|clubs|seasons|all>  what to sync (default: all)
   --season <YYYY-YY>                   season for season articles (default: from today's date)
   --league <wikipedia title>           only this league (and its season article)
-  --club <title or club name>          only this club
+  --club <name, url name or title>     only this club: "Knaphill FC", knaphill-fc, or Knaphill_F.C. (a title scans every club)
   --force                              re-download everything in scope
   --dry-run                            never write, even with --yes
   --yes                                perform the writes
@@ -307,8 +307,30 @@ const PyramidLeagueSchema = z.object({
   wikipedia: z.string().nullable(),
 });
 const ClubListSchema = z.array(
-  z.object({ ClubName: z.string(), ClubGuid: z.string().nullable(), Active: z.boolean() }).passthrough(),
+  z.object({ ClubName: z.string(), UrlFriendlyName: z.string().nullable().optional(), ClubGuid: z.string().nullable(), Active: z.boolean() }).passthrough(),
 );
+
+export interface ClubRef {
+  ClubName: string;
+  UrlFriendlyName?: string | null;
+}
+
+export type ClubMatch<T extends ClubRef> = { by: "name" | "url-name"; clubs: T[] } | { by: "title" } | { by: "none" };
+
+/**
+ * Resolves a `--club` value. A club name or URL-friendly name narrows the run to those clubs
+ * without looking at any other club. Otherwise a value that looks like a Wikipedia title
+ * (an underscore or a dot, as in `Woking_F.C.`, or a URL) is matched against every club's link,
+ * and anything else is rejected rather than triggering that slow scan.
+ */
+export function matchClubArg<T extends ClubRef>(clubs: T[], arg: string): ClubMatch<T> {
+  const wanted = arg.trim().toLowerCase();
+  const byName = clubs.filter((c) => c.ClubName.toLowerCase() === wanted);
+  if (byName.length > 0) return { by: "name", clubs: byName };
+  const byFriendly = clubs.filter((c) => c.UrlFriendlyName?.toLowerCase() === wanted);
+  if (byFriendly.length > 0) return { by: "url-name", clubs: byFriendly };
+  return /[_.]/.test(arg) || /^https?:\/\//.test(arg) ? { by: "title" } : { by: "none" };
+}
 
 export interface LeagueRef {
   leagueName: string;
@@ -330,13 +352,15 @@ async function loadLeagues(): Promise<LeagueRef[]> {
 async function loadClubItems(args: SyncArgs, report: Report): Promise<SyncItem[]> {
   const list = await fetchJson(`${NLS_API.v2}/ClubApi/ClubList`, undefined, ClubListSchema);
   let clubs = list.filter((c) => c.Active && c.ClubGuid);
-  let matchedByName = false;
+  let narrowed = false;
   if (args.club) {
-    // A club name narrows the lookups to its own request; a title needs every club's link
-    const byName = clubs.filter((c) => c.ClubName.toLowerCase() === args.club!.toLowerCase());
-    if (byName.length > 0) {
-      clubs = byName;
-      matchedByName = true;
+    const match = matchClubArg(clubs, args.club);
+    if (match.by === "none") {
+      throw new Error(`--club "${args.club}" matches no club name or URL-friendly name, and does not look like a Wikipedia title (such as Woking_F.C.)`);
+    }
+    if (match.by !== "title") {
+      clubs = match.clubs;
+      narrowed = true;
     }
   }
   const items: SyncItem[] = [];
@@ -357,7 +381,12 @@ async function loadClubItems(args: SyncArgs, report: Report): Promise<SyncItem[]
       report.failures.push(`club ${club.ClubName}: ${errorMessage(err)}`);
     }
   }
-  return args.club && !matchedByName ? items.filter((i) => sameTitle(i.name, args.club!)) : items;
+  if (!args.club || narrowed) return items;
+  const wanted = clubTitleFromLink(args.club);
+  const title = "title" in wanted ? wanted.title : args.club;
+  const matching = items.filter((i) => sameTitle(i.name, title));
+  if (matching.length === 0) throw new Error(`No active club has a Wikipedia link with the title "${title}"`);
+  return matching;
 }
 
 interface Report {
