@@ -338,15 +338,22 @@ paths:
   /api/v2/WikiPageApi/WikiPage/{name}:
     get:
       summary: Get wiki page by name
+      description: >
+        Pass the name as the query string (`WikiPage?name=...`), not in the path. ASP.NET rejects `&`, `:`, `%`, `<`, `>`
+        and `*` in a path with 400 "A potentially dangerous Request.Path value was detected", and page names are Wikipedia
+        titles such as `Dagenham_&_Redbridge_F.C.`. Verified 2026-12-14: `?name=Woking_F.C.` returns the page; a name that
+        is not stored returns 404 with an empty body.
       parameters:
         - name: name
-          in: path
+          in: query
           required: false
           schema:
             type: string
       responses:
         "200":
           description: Wiki page
+        "404":
+          description: Not found
   /api/v2/WikiPageApi/WikiPageList:
     get:
       summary: Get list of wiki pages
@@ -384,6 +391,7 @@ paths:
   /api/v3/WikiPageApi/WikiPages/{name}:
     get:
       summary: Get wiki page by name (v3)
+      description: Name in the path, so it fails for names containing `&`, `:`, `%`, `<`, `>` or `*`. Use GET v2 WikiPage?name= for those.
       parameters:
         - name: name
           in: path
@@ -402,12 +410,38 @@ paths:
     put:
     post:
       summary: Update wiki page by name (v3)
+      description: Name in the path, so it fails for names containing `&`, `:`, `%`, `<`, `>` or `*`. Use POST WikiPages/ById/{id}.
       parameters:
         - name: name
           in: path
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WikiPageApiEntity"
+      responses:
+        "200":
+          description: Updated wiki page
+        "400":
+          description: Invalid request
+        "404":
+          description: Not found
+  /api/v3/WikiPageApi/WikiPages/ById/{id}:
+    post:
+      summary: Update wiki page by numeric id (v3)
+      description: >
+        Keeps the page name out of the URL path. The body is a WikiPageApiEntity with WikiPageName and WikiContentBase64.
+        Documented by the NLS API owner on 2026-12-14; not yet exercised by this repo against production.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
       requestBody:
         required: true
         content:

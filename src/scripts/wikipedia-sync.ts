@@ -6,7 +6,7 @@ import { z } from "zod";
 import { fetchJson } from "../lib/generic/fetch-json.js";
 import { NLS_API, clubDetailByGuidUrl } from "../lib/nls/config.js";
 import { ClubFullDetailSchema } from "../lib/nls/schemas.js";
-import { createWikiPage, getWikiPage, updateWikiPage } from "../lib/nls/wiki.js";
+import { createWikiPage, getWikiPage, updateWikiPageById } from "../lib/nls/wiki.js";
 import {
   checkWikipediaContent,
   createPoliteFetch,
@@ -163,6 +163,8 @@ const StateEntrySchema = z.object({
   canonicalTitle: z.string(),
   fetchedAt: z.string(),
   season: z.string().optional(),
+  /** NLS WikiPageID, so updates can go by id (page names with & cannot be put in a URL path). */
+  wikiPageId: z.number().optional(),
 });
 const StateSchema = z.object({
   pages: z.record(z.string(), StateEntrySchema),
@@ -576,7 +578,11 @@ async function main() {
         return res.text();
       },
       create: createWikiPage,
-      update: updateWikiPage,
+      update: async (name, content, knownId) => {
+        const id = knownId ?? (await getWikiPage(name))?.WikiPageID;
+        if (id === undefined) throw new Error(`"${name}" is not in NLS, cannot update it`);
+        return updateWikiPageById(id, name, content);
+      },
       save: () => saveState(state),
       log: (line) => console.log(line),
       minLength: args.minLength,
@@ -594,8 +600,9 @@ async function main() {
 
 export interface ApplyDeps {
   download: (title: string) => Promise<string>;
-  create: (name: string, content: string) => Promise<unknown>;
-  update: (name: string, content: string) => Promise<unknown>;
+  create: (name: string, content: string) => Promise<{ WikiPageID?: number } | void>;
+  /** `knownId` is the page's id from state, when there is one. */
+  update: (name: string, content: string, knownId?: number) => Promise<unknown>;
   save: () => void;
   log?: (line: string) => void;
   minLength: number;
@@ -618,9 +625,11 @@ export async function applyPlan(plan: PlanEntry[], state: SyncState, deps: Apply
       const html = await deps.download(p.item.wikipediaTitle);
       const guard = checkWikipediaContent(html, { minLength: deps.minLength });
       if (!guard.ok) throw new Error(`content guard: ${guard.reason}`);
-      if (p.action === "create") await deps.create(p.item.name, html);
-      else await deps.update(p.item.name, html);
-      state.pages[p.item.name] = stateEntry(p, readRevisionId(html) ?? p.current!.revisionId);
+      const knownId = state.pages[p.item.name]?.wikiPageId;
+      let pageId = knownId;
+      if (p.action === "create") pageId = (await deps.create(p.item.name, html))?.WikiPageID ?? pageId;
+      else await deps.update(p.item.name, html, knownId);
+      state.pages[p.item.name] = stateEntry(p, readRevisionId(html) ?? p.current!.revisionId, pageId);
       deps.save();
       deps.log?.(`  ${p.action}d ${p.item.name}`);
     } catch (err) {
@@ -631,12 +640,13 @@ export async function applyPlan(plan: PlanEntry[], state: SyncState, deps: Apply
   return failures;
 }
 
-function stateEntry(p: PlanEntry, revisionId: number): StateEntry {
+function stateEntry(p: PlanEntry, revisionId: number, wikiPageId?: number): StateEntry {
   return {
     revisionId,
     canonicalTitle: p.current?.title ?? p.item.wikipediaTitle,
     fetchedAt: new Date().toISOString(),
     ...(p.item.season ? { season: p.item.season } : {}),
+    ...(wikiPageId !== undefined ? { wikiPageId } : {}),
   };
 }
 
